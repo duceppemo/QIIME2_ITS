@@ -7,8 +7,8 @@ Don't forget to activate your QIIME2 environment first. See
 usage: qiime2-its [-h] -q rachis-qiime2-2026.7 -i /input_folder/ -o
                   /output_folder/ -m qiime2_metadata.tsv -c
                   unite_classifier_qiime2.qza [-t 4] [-p 1] [-rc]
-                  [--min-len MIN_LEN] [--max-len MAX_LEN] (-se | -pe)
-                  [--extract-its1 | --extract-its2] [--taxa Fungi]
+                  [--min-len MIN_LEN] [--max-len MAX_LEN] [--restart]
+                  (-se | -pe) [--extract-its1 | --extract-its2] [--taxa Fungi]
                   [--max-ee 2.0] [--max-ee-r 2.0] [--trunc-q 2]
                   [--pooling-method {independent,pseudo}]
                   [--chimera-method {consensus,none}]
@@ -35,6 +35,56 @@ usage: qiime2-its [-h] -q rachis-qiime2-2026.7 -i /input_folder/ -o
 | `-se` / `-pe` | Single-end or paired-end. Exactly one required. |
 | `--extract-its1` / `--extract-its2` | Extract ITS1 or ITS2 with ITSxpress. At most one. Both optional — omit both to run the pipeline on a non-ITS marker (16S/18S/etc.) with a matching classifier, see [Building a classifier](Building-a-Classifier#other-databases-not-for-its). |
 | `--taxa` | Taxon for ITSxpress. Default `Fungi`. Full list: `qiime itsxpress trim-single --help`. |
+| `--restart` | Redo every step instead of resuming — see [Resuming a run](#resuming-a-run). |
+
+## Resuming a run
+
+Running `qiime2-its` into an output folder that already holds the results of an earlier run resumes
+it. There is nothing to ask for: run the same command again after a crash, a full disk or a killed
+job and it picks up at the step that didn't finish. Change something and only what depends on it is
+redone:
+
+| What changed | What is redone |
+|---|---|
+| Nothing | Nothing — only `run_metadata.json` and `report.pdf` are rewritten. |
+| `-t`, `-p`, `-q`, the path of an input, `--report-metadata-column` | Nothing: none of these change a result. |
+| `--max-rarefaction-depth` | The rarefaction plot. |
+| `--sampling-depth` | Core diversity, and the group-significance tests and ordination exports computed from it. |
+| The classifier | Taxonomy, the BIOM table with taxonomy, the bar plot, the genus-level table. |
+| The metadata file | Everything that reads it: the feature-table summary, core diversity, rarefaction, the bar plot, group significance, sample classifiers. Not DADA2, the phylogeny or the taxonomy. |
+| A DADA2 option | DADA2 and everything after it; the import (and ITS extraction, size filtering) is kept. |
+| `--extract-its1/2`, `--taxa`, `--min-len`, `--max-len`, `-rc`, `-se`/`-pe` | From that step on. |
+| A fastq file (edited, added, removed, renamed) | Everything. |
+| The installed QIIME2 release or plugins | Everything, so that one output folder never mixes two releases' results. |
+
+How it decides:
+
+- **Input files are compared by content**, not by name or date. A fastq, metadata or classifier file
+  that was only moved, copied or touched is unchanged; an edited one is not. (Files are hashed on
+  the first run; later runs re-read only those whose size or modification time changed.)
+- **A step that is redone takes everything after it along**, even if those later steps' own settings
+  are unchanged. Rarefaction and the sample classifiers are random, so a redone step does not
+  reproduce the output the later ones were computed from.
+- **A deleted output counts as not done.** Delete `taxonomy.qza` and the taxonomy, and what depends
+  on it, is redone. This includes large intermediates (`raw-demux-seqs.qza`, `exported_reads/`, ...):
+  delete them only once you no longer intend to resume.
+- **Nothing out of date is left in the output folder.** The report is built from what the folder
+  holds, and would otherwise present leftovers of other settings as this run's results. So:
+  - `--skip-advanced-stats` and `--skip-report` skip the *computation*. Results of an earlier run
+    that are still valid are kept (and the report shows them); those the new command made stale
+    are deleted, since nothing will recompute them.
+  - Intermediates of a step the new command no longer has at all are deleted: `its-demux-seqs.qza`
+    and `exported_reads/` when ITS extraction is dropped, `size_filtered/`, `rc_reads/`.
+- **The report is rebuilt on every run**, including after upgrading `qiime2-its`; upgrading does not
+  redo any other step.
+
+Each step prints either `...` when it runs (with the reason, if it is being redone) or
+`already done, kept.` The record is `<output>/pipeline_state.json`; `--restart` ignores it and redoes
+everything, and so does deleting it. An output folder written by `qiime2-its` 0.3.3 or older has no
+such record: the first run into it redoes every step.
+
+A resumed run's `run_metadata.json` and report say so: see
+[QA / provenance](Advanced-Stats-and-Report#qa--provenance).
 
 ## DADA2 denoising
 

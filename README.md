@@ -46,6 +46,10 @@ qiime2-its \
     -pe --extract-its2 --taxa Fungi
 ```
 
+Interrupted, or want to change a setting? Run it again into the same output folder: finished steps
+are kept, and only what your change affects is redone
+([details](https://github.com/duceppemo/QIIME2_ITS/wiki/Pipeline-Usage#resuming-a-run)).
+
 That's the short version. **[See the wiki](https://github.com/duceppemo/QIIME2_ITS/wiki) for:**
 full installation, building a classifier (UNITE/NCBI/your own fasta), the complete flag reference,
 fastq/metadata requirements, the diversity-stats-and-PDF-report feature, a worked example on public SRA

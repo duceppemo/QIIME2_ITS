@@ -325,6 +325,12 @@ _INTRO_DADA2 = (
     'denoising, merging (paired-end only), and chimera removal -- a sample retaining very few reads '
     'at any step may need different DADA2 parameters, or exclusion from downstream analysis.'
 )
+_INTRO_STEPS = (
+    'This run resumed an earlier run into the same output folder. Steps marked "kept from earlier run" '
+    'were not run again: their inputs, their settings and the installed QIIME2 plugins were all unchanged, '
+    'so what the earlier run produced was kept. "Completed", "took" and "qiime2-its" describe the run that '
+    'actually produced each step\'s output; the Run information page describes this last run only.'
+)
 _INTRO_ALPHA_TABLE = (
     'Alpha diversity measures within-sample richness and evenness of taxa (Faith\'s phylogenetic '
     'diversity, observed features, Shannon, and evenness). A Kruskal-Wallis test checks whether a '
@@ -413,6 +419,20 @@ def _parameter_rows(run_metadata):
     parameters = run_metadata.get('parameters', {})
     return [[key.replace('_', '-'), value] for key, value in sorted(parameters.items())
             if key not in _PARAMETERS_SHOWN_ELSEWHERE]
+
+
+def _step_rows(run_metadata):
+    rows = []
+    for entry in run_metadata.get('steps', []):
+        duration = entry.get('duration_seconds')
+        rows.append([entry.get('step', '').replace('_', ' '),
+                     'kept from earlier run' if entry.get('status') == 'reused' else 'run',
+                     # To the minute, without the UTC offset: all the column has room for
+                     # (run_metadata.json has the full timestamp).
+                     (entry.get('finished') or '').replace('T', ' ')[:16],
+                     timing.format_elapsed(duration) if duration is not None else '',
+                     entry.get('qiime2_its_version') or ''])
+    return rows
 
 
 def _sample_file_rows(run_metadata):
@@ -838,6 +858,13 @@ def build_report(output_folder, metadata_file, report_column=None):
         parameter_rows = _parameter_rows(run_metadata)
         if parameter_rows:
             pdf.add_table_page('Pipeline parameters', ['parameter', 'value'], parameter_rows)
+        # Only worth a page if some step wasn't run by this run: that's
+        # when "Run started/finished/duration" and "qiime2-its version" on
+        # the Run information page stop describing how the results were made.
+        step_rows = _step_rows(run_metadata)
+        if any(entry.get('status') == 'reused' for entry in run_metadata.get('steps', [])):
+            pdf.add_table_page('Pipeline steps', ['step', 'this run', 'completed', 'took', 'qiime2-its'],
+                               step_rows, intro=_INTRO_STEPS)
         sample_rows = _sample_file_rows(run_metadata)
         if sample_rows:
             pdf.add_table_page('Input sample files', ['sample', 'file'], sample_rows)

@@ -52,11 +52,21 @@ Every run writes `<output>/run_metadata.json` — regardless of `--skip-report` 
 - every input fastq file, grouped by sample
 - the QIIME2 framework version and every installed plugin's version (`qiime info`, captured at
   run time)
+- every pipeline step: whether this run ran it or kept what an earlier run into the same output
+  folder had produced (see [Resuming a run](Pipeline-Usage#resuming-a-run)), and when, in how long
+  and with which `qiime2-its` version its output was actually produced
 
 If `report.pdf` is built, this becomes four pages near the front — Run information, Pipeline
 parameters, Input sample files, and Installed QIIME2 plugins — before the diversity/composition
 results. A report built from an older output folder that predates this (or one missing
 `run_metadata.json` for any other reason) just skips those pages rather than failing.
+
+A resumed run gets a fifth page, Pipeline steps, listing which steps it kept from an earlier run.
+On such a report the Run information page (start, end, duration, command, `qiime2-its` version)
+describes the last run only — which may have been a few seconds long — and Pipeline steps is where
+to read how the results were actually produced. Every kept step was produced with the same inputs,
+the same settings for that step and the same QIIME2 plugins as the last run; that is the condition
+for keeping it.
 
 ## A near-empty sample
 
@@ -76,6 +86,14 @@ qiime2-its ... --skip-advanced-stats --skip-report
 `--skip-advanced-stats` skips steps 1–4 above; `--skip-report` skips just the PDF (useful if you
 want the group-significance/classifier artifacts but not the report, or vice versa).
 
+Added to a command that already ran without them (see
+[Resuming a run](Pipeline-Usage#resuming-a-run)), these flags skip the computation, not the results:
+what the earlier run produced is kept as long as it is still valid for the new command, and the
+report keeps showing it. Results the new command made out of date — group-significance tests after
+a change of `--sampling-depth`, `report.pdf` after any change — are deleted rather than left behind,
+since nothing will recompute them. Run again without the flag to get them back: only the missing
+steps are computed.
+
 ## Output layout
 
 ```
@@ -93,5 +111,6 @@ want the group-significance/classifier artifacts but not the report, or vice ver
   core-metrics-results/<metric>_distance_export/  # plain-text distance-matrix exports the
                                                    # report reads for its UPGMA dendrograms
   run_metadata.json                              # QA/provenance record, see above
+  pipeline_state.json                            # which steps are done -- what resuming reads
   report.pdf
 ```

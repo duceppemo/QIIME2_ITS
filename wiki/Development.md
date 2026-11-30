@@ -41,6 +41,7 @@ src/qiime2_its/
   downloader.py            generic download + tar.gz extraction
   metadata_utils.py        QIIME2 metadata TSV parsing, column eligibility
   provenance.py            run-provenance/QA metadata (run_metadata.json)
+  resume.py                which steps are already done and still valid (pipeline_state.json)
   report_data.py           parses pipeline output (.qzv/.tsv) into plain data structures
   report.py                assembles report.pdf from report_data.py's output
   timing.py                compact elapsed-time formatting ("1d2h3m4s")

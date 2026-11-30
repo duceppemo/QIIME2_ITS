@@ -99,7 +99,7 @@ def sample_file_manifest(sample_dict):
 def build_run_metadata(*, qiime2_its_version, command_line, start_time, end_time,
                         username, hostname, platform_string, conda_env, qiime_info_text,
                         bbduk_version_text, input_folder, metadata_file, classifier_file,
-                        output_folder, sample_dict, parameters):
+                        output_folder, sample_dict, parameters, steps=()):
     """Assemble one JSON-serializable provenance record for this run.
 
     `start_time`/`end_time` are timezone-aware datetimes; `qiime_info_text`
@@ -109,7 +109,11 @@ def build_run_metadata(*, qiime2_its_version, command_line, start_time, end_time
     external, non-QIIME2 dependency `qiime info` doesn't know about, only
     needed for --min-len/--max-len); `parameters` is the run's CLI arguments
     as a plain dict (e.g. vars(argparse.Namespace)), stored as-is for exact
-    reproducibility.
+    reproducibility; `steps` is resume.StepRunner.summary(): for every
+    pipeline step, whether this run ran it or kept what an earlier run into
+    the same output folder produced, and when and with which qiime2-its
+    version that was -- without it, a resumed run's record would present
+    hours of earlier work as its own few seconds.
     """
     qiime_info = parse_qiime_info(qiime_info_text)
     return {
@@ -139,6 +143,7 @@ def build_run_metadata(*, qiime2_its_version, command_line, start_time, end_time
             'samples': sample_file_manifest(sample_dict),
         },
         'parameters': parameters,
+        'steps': list(steps),
     }
 
 

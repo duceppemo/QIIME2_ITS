@@ -216,11 +216,37 @@ METADATA="$DATA/metadata_multi.tsv"
 run_case multi_sample_advanced_stats "$OUT/multi_sample_advanced_stats" \
     -i "$DATA/multi_sample" -pe --extract-its2 --taxa Fungi \
     --sampling-depth 10 --max-rarefaction-depth 15
-METADATA="$saved_metadata"
 check "multi_sample_advanced_stats: beta group-significance results written" \
     any_file_matches "$OUT/multi_sample_advanced_stats/beta-group-significance-*.qzv"
 check "multi_sample_advanced_stats: alpha group-significance results written" \
     any_file_matches "$OUT/multi_sample_advanced_stats/alpha-group-significance-*.qzv"
+
+# Resuming, into the output folder of the scenario above: the same command
+# again must run no step, and a changed --max-rarefaction-depth the
+# rarefaction plot and nothing else. Against real QIIME2 because that is
+# what decides whether a step can be redone over its own earlier output at
+# all (core-metrics refuses an existing --output-dir, for one).
+steps_run_are () {
+    # Which steps a run actually ran, from the record it leaves for the report.
+    local ran
+    ran="$(python -c '
+import json, sys
+steps = json.load(open(sys.argv[1]))["steps"]
+print(" ".join(sorted(entry["step"] for entry in steps if entry["status"] == "run")))
+' "$1/run_metadata.json")"
+    [ "$ran" = "$2" ] || { echo "  steps run: \"$ran\", expected: \"$2\"" >&2; return 1; }
+}
+run_case multi_sample_resume "$OUT/multi_sample_advanced_stats" \
+    -i "$DATA/multi_sample" -pe --extract-its2 --taxa Fungi \
+    --sampling-depth 10 --max-rarefaction-depth 15
+check "multi_sample_resume: an identical command runs no step again" \
+    steps_run_are "$OUT/multi_sample_advanced_stats" ""
+run_case multi_sample_resume_changed "$OUT/multi_sample_advanced_stats" \
+    -i "$DATA/multi_sample" -pe --extract-its2 --taxa Fungi \
+    --sampling-depth 10 --max-rarefaction-depth 14
+check "multi_sample_resume_changed: only the rarefaction plot is redone" \
+    steps_run_are "$OUT/multi_sample_advanced_stats" "rarefaction"
+METADATA="$saved_metadata"
 
 run_unite_scenario () {
     # UNITE's own site now gates release files behind DOI/PlutoF landing

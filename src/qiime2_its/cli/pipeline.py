@@ -1,9 +1,14 @@
 """Main ITS pipeline: import -> (optional) ITSxpress trim -> (optional) size
 filter -> DADA2 denoise -> phylogeny -> diversity -> taxonomy -> barplot ->
 (optional) diversity/composition/classifier stats -> (optional) PDF report.
+
+Every step goes through resume.StepRunner: re-running a command into the
+same output folder picks up where the earlier run stopped, and redoes only
+the steps whose inputs or settings changed since.
 """
 import argparse
 import getpass
+import os
 import platform
 import socket
 import subprocess
@@ -12,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from qiime2_its import (biom_utils, env_checks, fastq_utils, itsxpress_wrapper, metadata_utils, provenance,
-                         qiime_wrapper, report, report_data, size_filter, taxonomy)
+                         qiime_wrapper, report, report_data, resume, size_filter, taxonomy)
 from qiime2_its._version import __version__
 from qiime2_its.itsxpress_wrapper import TAXA_CODES
 
@@ -72,8 +77,15 @@ class Pipeline:
         self.skip_report = args.skip_report
         self.report_column = args.report_metadata_column
 
+        self.restart = args.restart
+
         self.fastq_list = []
         self.sample_dict = {}
+        self.steps = None
+        # Both are needed at the start (they decide what can be reused) and
+        # again for run_metadata.json at the end; asked for once.
+        self._qiime_info_text = None
+        self._bbduk_version_text = False  # None is an answer: not installed
 
         self.run()
 
@@ -81,13 +93,32 @@ class Pipeline:
         self.fastq_list = fastq_utils.list_fastq(self.input_folder)
         self.checks()
         self.output_folder.mkdir(parents=True, exist_ok=True)
+        out = self.output_folder
 
+        # The installed QIIME2 plugins are part of every step's identity: a
+        # run resumed under another QIIME2 release redoes everything rather
+        # than mix two releases' results under one provenance record.
+        self.steps = steps = resume.StepRunner(
+            out, __version__, environment=resume.combine(provenance.parse_qiime_info(self._qiime_info())),
+            restart=self.restart)
+        if steps.has_record:
+            print(f'Resuming: {out} holds the results of an earlier run. Steps whose inputs and settings '
+                  f'are unchanged are kept' + (' -- except that --restart redoes them all.' if self.restart
+                                               else '; pass --restart to redo them all.'))
+        self._declare_inputs()
+
+        reads = 'fastq'
         input_folder = self.input_folder
         if self.reverse_complement:
-            print('Reverse complementing reads...')
-            rc_folder = self.output_folder / 'rc_reads'
-            rc_folder.mkdir(parents=True, exist_ok=True)
-            fastq_utils.rc_fastq_parallel(self.fastq_list, rc_folder, self.parallel)
+            rc_folder = out / 'rc_reads'
+            original_fastq = self.fastq_list
+
+            def reverse_complement():
+                rc_folder.mkdir(parents=True, exist_ok=True)
+                fastq_utils.rc_fastq_parallel(original_fastq, rc_folder, self.parallel)
+            steps.step('reverse_complement', 'Reverse complementing reads', reverse_complement,
+                       needs=['fastq'], outputs=['rc_reads'])
+            reads = 'reverse_complement'
             input_folder = rc_folder
             self.fastq_list = fastq_utils.list_fastq(rc_folder)
 
@@ -97,112 +128,164 @@ class Pipeline:
         # the files actually fed into the pipeline, not the pre-RC originals.
         self.sample_dict = fastq_utils.parse_fastq_list(self.fastq_list)
 
-        demux_qza = self.output_folder / 'demux-seqs.qza'
-        needs_fastq_roundtrip = bool(self.its1 or self.its2) or self.min_len > 0 or self.max_len > 0
+        demux_qza = out / 'demux-seqs.qza'
+        self._import_steps(reads, input_folder, demux_qza)
 
-        if not needs_fastq_roundtrip:
-            print('Importing data into QIIME2...')
-            self._import(input_folder, demux_qza)
-        else:
-            self._run_with_roundtrip(input_folder, demux_qza)
+        steps.step('demux_summary', 'Summarizing imported reads',
+                   lambda: qiime_wrapper.demux_summary(demux_qza, out / 'demux-seqs.qzv'),
+                   needs=['import'], outputs=['demux-seqs.qzv'])
 
-        qiime_wrapper.demux_summary(demux_qza, self.output_folder / 'demux-seqs.qzv')
+        repseq_qza = out / 'rep-seqs.qza'
+        table_qza = out / 'table.qza'
+        stats_qza = out / 'stats.qza'
+        base_transition_stats_qza = out / 'base-transition-stats.qza'
+        # Not -t/--threads: it changes how long DADA2 takes, not its result.
+        dada2_params = dict(trunc_q=self.trunc_q, pooling_method=self.pooling_method,
+                            chimera_method=self.chimera_method,
+                            min_fold_parent_over_abundance=self.min_fold_parent_over_abundance,
+                            allow_one_off=self.allow_one_off, n_reads_learn=self.n_reads_learn)
 
-        print('Denoising data with DADA2...')
-        repseq_qza = self.output_folder / 'rep-seqs.qza'
-        table_qza = self.output_folder / 'table.qza'
-        stats_qza = self.output_folder / 'stats.qza'
-        base_transition_stats_qza = self.output_folder / 'base-transition-stats.qza'
-        if self.paired:
-            qiime_wrapper.dada2_denoise_paired(
-                demux_qza, repseq_qza, table_qza, stats_qza, base_transition_stats_qza,
-                n_threads=self.cpu, max_ee_f=self.max_ee, max_ee_r=self.max_ee_r, trunc_q=self.trunc_q,
-                pooling_method=self.pooling_method, chimera_method=self.chimera_method,
-                min_fold_parent_over_abundance=self.min_fold_parent_over_abundance,
-                allow_one_off=self.allow_one_off, n_reads_learn=self.n_reads_learn)
-        else:
-            qiime_wrapper.dada2_denoise_single(
-                demux_qza, repseq_qza, table_qza, stats_qza, base_transition_stats_qza,
-                n_threads=self.cpu, max_ee=self.max_ee, trunc_q=self.trunc_q,
-                pooling_method=self.pooling_method, chimera_method=self.chimera_method,
-                min_fold_parent_over_abundance=self.min_fold_parent_over_abundance,
-                allow_one_off=self.allow_one_off, n_reads_learn=self.n_reads_learn)
-        qiime_wrapper.metadata_tabulate(stats_qza, self.output_folder / 'stats.qzv')
+        def dada2():
+            if self.paired:
+                qiime_wrapper.dada2_denoise_paired(
+                    demux_qza, repseq_qza, table_qza, stats_qza, base_transition_stats_qza,
+                    n_threads=self.cpu, max_ee_f=self.max_ee, max_ee_r=self.max_ee_r, **dada2_params)
+            else:
+                qiime_wrapper.dada2_denoise_single(
+                    demux_qza, repseq_qza, table_qza, stats_qza, base_transition_stats_qza,
+                    n_threads=self.cpu, max_ee=self.max_ee, **dada2_params)
+            qiime_wrapper.metadata_tabulate(stats_qza, out / 'stats.qzv')
+        steps.step('dada2', 'Denoising data with DADA2', dada2, needs=['import'],
+                   outputs=['rep-seqs.qza', 'table.qza', 'stats.qza', 'base-transition-stats.qza', 'stats.qzv'],
+                   params=dict(dada2_params, paired=self.paired, max_ee=self.max_ee,
+                               max_ee_r=self.max_ee_r if self.paired else None))
 
-        print('Exporting BIOM table...')
-        biom_folder = self.output_folder / 'biom_table'
-        qiime_wrapper.export(table_qza, biom_folder)
+        biom_folder = out / 'biom_table'
+        steps.step('export_biom', 'Exporting BIOM table', lambda: qiime_wrapper.export(table_qza, biom_folder),
+                   needs=['dada2'], outputs=['biom_table/feature-table.biom'])
 
-        print('Summarizing feature table and representative sequences...')
-        qiime_wrapper.sample_summarize(self.metadata_file, table_qza, self.output_folder / 'table.qzv',
-                                        self.output_folder / 'feature-frequencies.qza',
-                                        self.output_folder / 'sample-frequencies.qza')
-        qiime_wrapper.seq_summary(repseq_qza, self.output_folder / 'rep-seqs.qzv')
-        # Plain-text FASTA export, so the report can build a sequence-length
-        # histogram without parsing rep-seqs.qzv's internal layout.
-        qiime_wrapper.export(repseq_qza, self.output_folder / 'rep_seqs_export')
+        steps.step('table_summary', 'Summarizing feature table',
+                   lambda: qiime_wrapper.sample_summarize(self.metadata_file, table_qza, out / 'table.qzv',
+                                                          out / 'feature-frequencies.qza',
+                                                          out / 'sample-frequencies.qza'),
+                   needs=['dada2', 'metadata'],
+                   outputs=['table.qzv', 'feature-frequencies.qza', 'sample-frequencies.qza'])
 
-        print('Aligning representative sequences and building phylogenetic tree...')
-        aligned_qza = self.output_folder / 'aligned-rep-seqs.qza'
-        masked_qza = self.output_folder / 'masked-aligned-rep-seqs.qza'
-        unrooted_qza = self.output_folder / 'unrooted-tree.qza'
-        rooted_qza = self.output_folder / 'rooted-tree.qza'
-        # n_threads/n_jobs=self.cpu: both steps used to grab every core on
-        # the machine ('auto' / 0) no matter what -t/--threads asked for.
-        qiime_wrapper.phylogeny(repseq_qza, aligned_qza, masked_qza, unrooted_qza, rooted_qza,
-                                 n_threads=self.cpu)
-        qiime_wrapper.export(unrooted_qza, self.output_folder)
+        def seq_summary():
+            qiime_wrapper.seq_summary(repseq_qza, out / 'rep-seqs.qzv')
+            # Plain-text FASTA export, so the report can build a sequence-length
+            # histogram without parsing rep-seqs.qzv's internal layout.
+            qiime_wrapper.export(repseq_qza, out / 'rep_seqs_export')
+        steps.step('seq_summary', 'Summarizing representative sequences', seq_summary,
+                   needs=['dada2'], outputs=['rep-seqs.qzv', 'rep_seqs_export'])
 
-        print('Analyzing alpha and beta diversity...')
-        qiime_wrapper.core_diversity(self.cpu, self.metadata_file, rooted_qza, table_qza, self.output_folder,
-                                      sampling_depth=self.sampling_depth)
+        aligned_qza = out / 'aligned-rep-seqs.qza'
+        masked_qza = out / 'masked-aligned-rep-seqs.qza'
+        unrooted_qza = out / 'unrooted-tree.qza'
+        rooted_qza = out / 'rooted-tree.qza'
 
-        print('Creating rarefaction plot...')
-        qiime_wrapper.rarefaction(self.metadata_file, rooted_qza, table_qza,
-                                   self.output_folder / 'alpha-rarefaction.qzv',
-                                   max_depth=self.max_rarefaction_depth)
+        def phylogeny():
+            # n_threads/n_jobs=self.cpu: both steps used to grab every core on
+            # the machine ('auto' / 0) no matter what -t/--threads asked for.
+            qiime_wrapper.phylogeny(repseq_qza, aligned_qza, masked_qza, unrooted_qza, rooted_qza,
+                                    n_threads=self.cpu)
+            qiime_wrapper.export(unrooted_qza, out)
+        steps.step('phylogeny', 'Aligning representative sequences and building phylogenetic tree', phylogeny,
+                   needs=['dada2'],
+                   outputs=['aligned-rep-seqs.qza', 'masked-aligned-rep-seqs.qza', 'unrooted-tree.qza',
+                            'rooted-tree.qza', 'tree.nwk'])
 
-        print('Assigning taxonomy to representative sequences...')
-        taxonomy_qza = self.output_folder / 'taxonomy.qza'
-        qiime_wrapper.classify(self.qiime2_classifier, repseq_qza, taxonomy_qza, n_jobs=self.cpu)
-        qiime_wrapper.metadata_tabulate(taxonomy_qza, self.output_folder / 'taxonomy.qzv')
+        steps.step('core_diversity', 'Analyzing alpha and beta diversity',
+                   lambda: qiime_wrapper.core_diversity(self.cpu, self.metadata_file, rooted_qza, table_qza, out,
+                                                        sampling_depth=self.sampling_depth),
+                   needs=['phylogeny', 'dada2', 'metadata'], outputs=['core-metrics-results'],
+                   params={'sampling_depth': self.sampling_depth})
 
-        print('Exporting taxonomy...')
-        qiime_wrapper.export(taxonomy_qza, biom_folder)
+        steps.step('rarefaction', 'Creating rarefaction plot',
+                   lambda: qiime_wrapper.rarefaction(self.metadata_file, rooted_qza, table_qza,
+                                                     out / 'alpha-rarefaction.qzv',
+                                                     max_depth=self.max_rarefaction_depth),
+                   needs=['phylogeny', 'dada2', 'metadata'], outputs=['alpha-rarefaction.qzv'],
+                   params={'max_depth': self.max_rarefaction_depth})
 
-        print('Incorporating taxonomy into BIOM table...')
-        taxonomy_tsv = biom_folder / 'taxonomy.tsv'
-        biom_utils.rewrite_taxonomy_header(taxonomy_tsv)
-        feature_table_biom = biom_folder / 'feature-table.biom'
-        table_with_taxonomy_biom = biom_folder / 'table-with-taxonomy.biom'
-        biom_utils.add_metadata(feature_table_biom, taxonomy_tsv, table_with_taxonomy_biom)
+        taxonomy_qza = out / 'taxonomy.qza'
 
-        print('Exporting BIOM table with taxonomy...')
-        biom_utils.convert_to_tsv(table_with_taxonomy_biom, taxonomy_tsv,
-                                   self.output_folder / 'biom_table' / 'table-with-taxonomy.biom.tsv')
+        def classify():
+            qiime_wrapper.classify(self.qiime2_classifier, repseq_qza, taxonomy_qza, n_jobs=self.cpu)
+            qiime_wrapper.metadata_tabulate(taxonomy_qza, out / 'taxonomy.qzv')
+        steps.step('taxonomy', 'Assigning taxonomy to representative sequences', classify,
+                   needs=['dada2', 'classifier'], outputs=['taxonomy.qza', 'taxonomy.qzv'])
 
-        print('Creating bar plot of sample composition...')
-        qiime_wrapper.taxa_barplot(table_qza, taxonomy_qza, self.metadata_file,
-                                    self.output_folder / 'taxa-bar-plots.qzv')
+        def taxonomy_biom():
+            qiime_wrapper.export(taxonomy_qza, biom_folder)
+            taxonomy_tsv = biom_folder / 'taxonomy.tsv'
+            biom_utils.rewrite_taxonomy_header(taxonomy_tsv)
+            table_with_taxonomy_biom = biom_folder / 'table-with-taxonomy.biom'
+            biom_utils.add_metadata(biom_folder / 'feature-table.biom', taxonomy_tsv, table_with_taxonomy_biom)
+            biom_utils.convert_to_tsv(table_with_taxonomy_biom, taxonomy_tsv,
+                                      biom_folder / 'table-with-taxonomy.biom.tsv')
+        steps.step('taxonomy_biom', 'Exporting taxonomy and BIOM table with taxonomy', taxonomy_biom,
+                   needs=['export_biom', 'taxonomy'],
+                   outputs=['biom_table/taxonomy.tsv', 'biom_table/table-with-taxonomy.biom',
+                            'biom_table/table-with-taxonomy.biom.tsv'])
 
-        print('Exporting sample read-frequency table...')
-        qiime_wrapper.export(self.output_folder / 'sample-frequencies.qza',
-                              self.output_folder / 'sample_frequencies')
-        print('Exporting DADA2 denoising stats...')
-        qiime_wrapper.export(stats_qza, self.output_folder / 'dada2_stats')
+        steps.step('barplot', 'Creating bar plot of sample composition',
+                   lambda: qiime_wrapper.taxa_barplot(table_qza, taxonomy_qza, self.metadata_file,
+                                                      out / 'taxa-bar-plots.qzv'),
+                   needs=['dada2', 'taxonomy', 'metadata'], outputs=['taxa-bar-plots.qzv'])
 
-        if not self.skip_advanced_stats:
-            self._run_advanced_stats(table_qza, taxonomy_qza)
+        steps.step('export_frequencies', 'Exporting sample read-frequency table',
+                   lambda: qiime_wrapper.export(out / 'sample-frequencies.qza', out / 'sample_frequencies'),
+                   needs=['table_summary'], outputs=['sample_frequencies'])
+        steps.step('export_dada2_stats', 'Exporting DADA2 denoising stats',
+                   lambda: qiime_wrapper.export(stats_qza, out / 'dada2_stats'),
+                   needs=['dada2'], outputs=['dada2_stats'])
+
+        self._run_advanced_stats(table_qza, taxonomy_qza)
+
+        # Before the report, which is built from whatever the folder holds.
+        steps.remove_orphans(keep=('report',))
 
         print('Writing run provenance metadata...')
         self._write_run_metadata()
 
+        # When built, never reused: it shows run_metadata.json, rewritten
+        # just above, and is what a newer qiime2-its is most likely to draw
+        # differently. It needs every step, so that with --skip-report an
+        # earlier run's report.pdf only survives if nothing has changed since.
+        steps.step('report', 'Building PDF report',
+                   lambda: report.build_report(out, self.metadata_file, self.report_column),
+                   needs=steps.declared(), outputs=['report.pdf'], params={'report_column': self.report_column},
+                   always=True, enabled=not self.skip_report)
         if not self.skip_report:
-            print('Building PDF report...')
-            report_path = report.build_report(self.output_folder, self.metadata_file, self.report_column)
-            print(f'Report written to {report_path}')
+            print(f'Report written to {out / "report.pdf"}')
 
         print('DONE!')
+
+    def _qiime_info(self):
+        if self._qiime_info_text is None:
+            self._qiime_info_text = qiime_wrapper.qiime_info()
+        return self._qiime_info_text
+
+    def _bbduk_version(self):
+        if self._bbduk_version_text is False:
+            self._bbduk_version_text = size_filter.bbduk_version()
+        return self._bbduk_version_text
+
+    def _declare_inputs(self):
+        """The run's three inputs, by content: a file that was only moved,
+        copied or touched is the same input, and an edited one is not,
+        whatever its name and date say."""
+        print('Checking input files against what was already processed...' if self.steps.has_record
+              else 'Fingerprinting input files...')
+        digests = self.steps.file_digests([*self.fastq_list, self.metadata_file, self.qiime2_classifier],
+                                          workers=self.cpu)
+        # With their path inside the input folder: the sample ID and read
+        # direction are in the file name.
+        self.steps.add_input('fastq', resume.combine(sorted(
+            (os.path.relpath(fq, self.input_folder), digests[fq]) for fq in self.fastq_list)))
+        self.steps.add_input('metadata', digests[self.metadata_file])
+        self.steps.add_input('classifier', digests[self.qiime2_classifier])
 
     def _run_advanced_stats(self, table_qza, taxonomy_qza):
         """Diversity group-significance tests, a genus-level composition
@@ -210,83 +293,110 @@ class Pipeline:
         pipeline the way DADA2/phylogeny/diversity are: every step here is
         either read-only reporting or explicitly skippable per metadata
         column when the data can't support it.
+
+        With --skip-advanced-stats the steps are still declared, as disabled:
+        that is what lets an earlier run's results be kept if they are still
+        valid, and removed if they are not (see resume.StepRunner.step()).
         """
-        core_metrics_dir = self.output_folder / 'core-metrics-results'
+        steps = self.steps
+        enabled = not self.skip_advanced_stats
+        out = self.output_folder
+        core_metrics_dir = out / 'core-metrics-results'
+        metrics = ('bray_curtis', 'unweighted_unifrac')
 
-        sample_freq_path = self.output_folder / 'sample_frequencies' / 'metadata.tsv'
-        sample_frequencies = (report_data.parse_sample_frequencies(sample_freq_path)
-                               if sample_freq_path.exists() else {})
-        final_sample_ids = metadata_utils.final_sample_ids(sample_frequencies, self.sample_dict)
+        def final_sample_ids():
+            # Read when a step runs, not here: the export it comes from is
+            # itself a step, which a first run only just completed.
+            sample_freq_path = out / 'sample_frequencies' / 'metadata.tsv'
+            sample_frequencies = (report_data.parse_sample_frequencies(sample_freq_path)
+                                  if sample_freq_path.exists() else {})
+            return metadata_utils.final_sample_ids(sample_frequencies, self.sample_dict)
 
-        if metadata_utils.has_alpha_group_significance_column(self.metadata_file, final_sample_ids):
-            print('Testing alpha diversity group significance...')
+        def eligible_columns():
+            return metadata_utils.eligible_categorical_columns(self.metadata_file, final_sample_ids())
+
+        def alpha_group_significance():
+            if not metadata_utils.has_alpha_group_significance_column(self.metadata_file, final_sample_ids()):
+                print('Skipping alpha diversity group significance: no metadata column has both a '
+                      'repeated and a varying value.')
+                return
             for metric in ('faith_pd', 'observed_features', 'shannon', 'evenness'):
                 alpha_qza = core_metrics_dir / f'{metric}_vector.qza'
                 if alpha_qza.exists():
                     qiime_wrapper.alpha_group_significance(
-                        alpha_qza, self.metadata_file,
-                        self.output_folder / f'alpha-group-significance-{metric}.qzv')
-        else:
-            print('Skipping alpha diversity group significance: no metadata column has both a '
-                  'repeated and a varying value.')
+                        alpha_qza, self.metadata_file, out / f'alpha-group-significance-{metric}.qzv')
+        steps.step('alpha_group_significance', 'Testing alpha diversity group significance',
+                   alpha_group_significance, needs=['core_diversity', 'metadata', 'export_frequencies'],
+                   outputs=['alpha-group-significance-*.qzv'], enabled=enabled)
 
-        eligible_columns = metadata_utils.eligible_categorical_columns(self.metadata_file, final_sample_ids)
+        def beta_group_significance():
+            for column in eligible_columns():
+                safe_column = _safe_filename_component(column)
+                for metric in metrics:
+                    distance_qza = core_metrics_dir / f'{metric}_distance_matrix.qza'
+                    if distance_qza.exists():
+                        # Same best-effort contract as the sample classifiers
+                        # below: eligibility is computed here from the metadata
+                        # file, QIIME2 decides for itself (e.g. after dropping
+                        # samples below the sampling depth) -- one column it
+                        # refuses must not abort a run this far in.
+                        try:
+                            qiime_wrapper.beta_group_significance(
+                                distance_qza, self.metadata_file, column,  # raw name -- must match the metadata file
+                                out / f'beta-group-significance-{safe_column}-{metric}.qzv')
+                        except subprocess.CalledProcessError:
+                            print(f'\tSkipping {metric} group significance for "{column}": the test failed '
+                                  f'(see the QIIME2 error above).')
+        steps.step('beta_group_significance', 'Testing beta diversity group significance',
+                   beta_group_significance, needs=['core_diversity', 'metadata', 'export_frequencies'],
+                   outputs=['beta-group-significance-*.qzv'], enabled=enabled)
 
-        print('Testing beta diversity group significance...')
-        for column in eligible_columns:
-            safe_column = _safe_filename_component(column)
-            for metric in ('bray_curtis', 'unweighted_unifrac'):
-                distance_qza = core_metrics_dir / f'{metric}_distance_matrix.qza'
-                if distance_qza.exists():
-                    # Same best-effort contract as the sample classifiers
-                    # below: eligibility is computed here from the metadata
-                    # file, QIIME2 decides for itself (e.g. after dropping
-                    # samples below the sampling depth) -- one column it
-                    # refuses must not abort a run this far in.
-                    try:
-                        qiime_wrapper.beta_group_significance(
-                            distance_qza, self.metadata_file, column,  # raw name -- must match the metadata file
-                            self.output_folder / f'beta-group-significance-{safe_column}-{metric}.qzv')
-                    except subprocess.CalledProcessError:
-                        print(f'\tSkipping {metric} group significance for "{column}": the test failed '
-                              f'(see the QIIME2 error above).')
+        def export_ordinations():
+            for metric in metrics:
+                for kind, folder in (('pcoa_results', 'pcoa_export'), ('distance_matrix', 'distance_export')):
+                    qza = core_metrics_dir / f'{metric}_{kind}.qza'
+                    if qza.exists():
+                        qiime_wrapper.export(qza, core_metrics_dir / f'{metric}_{folder}')
+        steps.step('export_ordinations', 'Exporting PCoA ordinations and distance matrices', export_ordinations,
+                   needs=['core_diversity'],
+                   outputs=[f'core-metrics-results/{metric}_{folder}'
+                            for metric in metrics for folder in ('pcoa_export', 'distance_export')],
+                   enabled=enabled)
 
-        print('Exporting PCoA ordinations and distance matrices...')
-        for metric in ('bray_curtis', 'unweighted_unifrac'):
-            pcoa_qza = core_metrics_dir / f'{metric}_pcoa_results.qza'
-            if pcoa_qza.exists():
-                qiime_wrapper.export(pcoa_qza, core_metrics_dir / f'{metric}_pcoa_export')
-            distance_qza = core_metrics_dir / f'{metric}_distance_matrix.qza'
-            if distance_qza.exists():
-                qiime_wrapper.export(distance_qza, core_metrics_dir / f'{metric}_distance_export')
+        def taxa_collapse():
+            # Genus (level 6) if the classifier resolved that deep for enough of
+            # this dataset; qiime taxa collapse otherwise fails outright if the
+            # requested level exceeds every feature's actual lineage depth,
+            # which classifiers commonly don't reach for reads unrelated to
+            # their training set.
+            taxonomy_tsv_path = out / 'biom_table' / 'taxonomy.tsv'
+            max_depth = taxonomy.max_lineage_depth(taxonomy_tsv_path) if taxonomy_tsv_path.exists() else 6
+            collapse_level = min(6, max_depth) if max_depth > 0 else 1
+            print(f'\tCollapsing to taxonomic level {collapse_level}.')
+            collapsed_qza = out / 'table-genus.qza'
+            qiime_wrapper.taxa_collapse(table_qza, taxonomy_qza, collapse_level, collapsed_qza)
+            qiime_wrapper.relative_frequency(collapsed_qza, out / 'table-genus-relative.qza')
+        steps.step('taxa_collapse', 'Collapsing feature table to genus level', taxa_collapse,
+                   needs=['dada2', 'taxonomy', 'taxonomy_biom'],
+                   outputs=['table-genus.qza', 'table-genus-relative.qza'], enabled=enabled)
 
-        # Genus (level 6) if the classifier resolved that deep for enough of
-        # this dataset; qiime taxa collapse otherwise fails outright if the
-        # requested level exceeds every feature's actual lineage depth,
-        # which classifiers commonly don't reach for reads unrelated to
-        # their training set.
-        taxonomy_tsv_path = self.output_folder / 'biom_table' / 'taxonomy.tsv'
-        max_depth = taxonomy.max_lineage_depth(taxonomy_tsv_path) if taxonomy_tsv_path.exists() else 6
-        collapse_level = min(6, max_depth) if max_depth > 0 else 1
-        print(f'Collapsing feature table to taxonomic level {collapse_level}...')
-        collapsed_qza = self.output_folder / 'table-genus.qza'
-        relative_qza = self.output_folder / 'table-genus-relative.qza'
-        qiime_wrapper.taxa_collapse(table_qza, taxonomy_qza, collapse_level, collapsed_qza)
-        qiime_wrapper.relative_frequency(collapsed_qza, relative_qza)
-
-        print('Training sample classifiers for eligible metadata columns...')
-        for column in eligible_columns:
-            class_sizes = metadata_utils.class_sizes(self.metadata_file, column, final_sample_ids)
-            smallest_class = min(class_sizes.values())
-            if smallest_class < 2:
-                print(f'\tSkipping classifier for "{column}": at least one class has fewer than 2 samples.')
-                continue
-            classifier_dir = self.output_folder / f'sample-classifier-{_safe_filename_component(column)}'
-            try:
-                qiime_wrapper.classify_samples(table_qza, self.metadata_file, column, classifier_dir,
-                                                cv=min(5, smallest_class))
-            except subprocess.CalledProcessError:
-                print(f'\tSkipping classifier for "{column}": training failed (see the QIIME2 error above).')
+        def sample_classifiers():
+            sample_ids = final_sample_ids()
+            for column in metadata_utils.eligible_categorical_columns(self.metadata_file, sample_ids):
+                class_sizes = metadata_utils.class_sizes(self.metadata_file, column, sample_ids)
+                smallest_class = min(class_sizes.values())
+                if smallest_class < 2:
+                    print(f'\tSkipping classifier for "{column}": at least one class has fewer than 2 samples.')
+                    continue
+                classifier_dir = out / f'sample-classifier-{_safe_filename_component(column)}'
+                try:
+                    qiime_wrapper.classify_samples(table_qza, self.metadata_file, column, classifier_dir,
+                                                   cv=min(5, smallest_class))
+                except subprocess.CalledProcessError:
+                    print(f'\tSkipping classifier for "{column}": training failed (see the QIIME2 error above).')
+        steps.step('sample_classifiers', 'Training sample classifiers for eligible metadata columns',
+                   sample_classifiers, needs=['dada2', 'metadata', 'export_frequencies'],
+                   outputs=['sample-classifier-*'], enabled=enabled)
 
     def _write_run_metadata(self):
         """Writes run_metadata.json: who ran this, when, with what exact
@@ -303,14 +413,15 @@ class Pipeline:
             hostname=socket.gethostname(),
             platform_string=platform.platform(),
             conda_env=self.active_env,
-            qiime_info_text=qiime_wrapper.qiime_info(),
-            bbduk_version_text=size_filter.bbduk_version(),
+            qiime_info_text=self._qiime_info(),
+            bbduk_version_text=self._bbduk_version(),
             input_folder=self.input_folder,
             metadata_file=self.metadata_file,
             classifier_file=self.qiime2_classifier,
             output_folder=self.output_folder,
             sample_dict=self.sample_dict,
             parameters=self.cli_args,
+            steps=self.steps.summary() if self.steps is not None else [],
         )
         provenance.write_run_metadata(self.output_folder / 'run_metadata.json', run_metadata)
 
@@ -320,59 +431,88 @@ class Pipeline:
         else:
             qiime_wrapper.import_fastq_se(fastq_folder, output_qza)
 
-    def _run_with_roundtrip(self, input_folder, demux_qza):
-        """ITS extraction and/or size filtering: both require dropping back to
-        fastq (ITSxpress runs on a qza; BBDuk size filtering does not), so this
-        path imports once, optionally trims via ITSxpress, exports, optionally
-        cleans/size-filters, then re-imports the final reads as `demux_qza`.
+    def _import_steps(self, reads, input_folder, demux_qza):
+        """The steps from the fastq files (`input_folder`, the output of the
+        `reads` step/input) to `demux_qza`, the last of them always named
+        "import".
+
+        ITS extraction and/or size filtering both require dropping back to
+        fastq (ITSxpress runs on a qza; BBDuk size filtering does not), so
+        with either, this imports once, optionally trims via ITSxpress,
+        exports, optionally cleans/size-filters, then re-imports the final
+        reads as `demux_qza`.
         """
-        print('Importing data into QIIME2...')
-        raw_qza = self.output_folder / 'raw-demux-seqs.qza'
-        self._import(input_folder, raw_qza)
-        current_qza = raw_qza
+        steps = self.steps
+        out = self.output_folder
+        layout = {'paired': bool(self.paired)}
+        extract_its = bool(self.its1 or self.its2)
+        size_filtering = self.min_len > 0 or self.max_len > 0
 
-        if self.its1 or self.its2:
-            print('Extracting ITS region with ITSxpress...')
-            its_qza = self.output_folder / 'its-demux-seqs.qza'
-            if self.paired:
-                itsxpress_wrapper.trim_pair_unmerged(current_qza, its_qza, self.region, self.taxa,
-                                                      threads=self.cpu)
-            else:
-                itsxpress_wrapper.trim_single(current_qza, its_qza, self.region, self.taxa, threads=self.cpu)
-            current_qza = its_qza
+        if not (extract_its or size_filtering):
+            steps.step('import', 'Importing data into QIIME2', lambda: self._import(input_folder, demux_qza),
+                       needs=[reads], outputs=['demux-seqs.qza'], params=layout)
+            return
 
-        print('Exporting reads for post-processing...')
-        export_folder = self.output_folder / 'exported_reads'
-        qiime_wrapper.export(current_qza, export_folder)
-        exported_fastq = fastq_utils.list_fastq(export_folder)
-        # `qiime tools export` also writes MANIFEST/metadata.yml, which the
-        # Casava-only re-import format below rejects.
-        fastq_utils.strip_non_fastq_files(export_folder, exported_fastq)
+        raw_qza = out / 'raw-demux-seqs.qza'
+        steps.step('import_raw', 'Importing data into QIIME2', lambda: self._import(input_folder, raw_qza),
+                   needs=[reads], outputs=['raw-demux-seqs.qza'], params=layout)
+        current, current_qza = 'import_raw', raw_qza
 
-        if self.its1 or self.its2:
-            print('Checking for empty entries...')
-            if self.single:
-                fastq_utils.remove_empties_se_parallel(exported_fastq, self.parallel)
-            else:
-                exported_sample_dict = fastq_utils.parse_fastq_list(exported_fastq)
-                fastq_utils.remove_empties_pe_parallel(exported_sample_dict, self.parallel)
+        if extract_its:
+            its_qza = out / 'its-demux-seqs.qza'
 
-        reimport_folder = export_folder
-        if self.min_len > 0 or self.max_len > 0:
-            print('Filtering reads based on size...')
-            size_folder = self.output_folder / 'size_filtered'
-            size_folder.mkdir(parents=True, exist_ok=True)
-            if self.single:
-                size_filter.size_select_se_parallel(exported_fastq, size_folder, self.min_len, self.max_len,
-                                                     self.cpu, self.parallel)
-            else:
-                exported_sample_dict = fastq_utils.parse_fastq_list(exported_fastq)
-                size_filter.size_select_pe_parallel(exported_sample_dict, size_folder, self.min_len,
-                                                     self.max_len, self.cpu, self.parallel)
-            reimport_folder = size_folder
+            def extract():
+                if self.paired:
+                    itsxpress_wrapper.trim_pair_unmerged(raw_qza, its_qza, self.region, self.taxa,
+                                                         threads=self.cpu)
+                else:
+                    itsxpress_wrapper.trim_single(raw_qza, its_qza, self.region, self.taxa, threads=self.cpu)
+            steps.step('extract_its', 'Extracting ITS region with ITSxpress', extract, needs=[current],
+                       outputs=['its-demux-seqs.qza'], params=dict(layout, region=self.region, taxa=self.taxa))
+            current, current_qza = 'extract_its', its_qza
 
-        print('Re-importing processed reads into QIIME2...')
-        self._import(reimport_folder, demux_qza)
+        export_folder = out / 'exported_reads'
+
+        def export_reads():
+            qiime_wrapper.export(current_qza, export_folder)
+            exported_fastq = fastq_utils.list_fastq(export_folder)
+            # `qiime tools export` also writes MANIFEST/metadata.yml, which the
+            # Casava-only re-import format below rejects.
+            fastq_utils.strip_non_fastq_files(export_folder, exported_fastq)
+            if extract_its:
+                print('\tChecking for empty entries...')
+                if self.single:
+                    fastq_utils.remove_empties_se_parallel(exported_fastq, self.parallel)
+                else:
+                    fastq_utils.remove_empties_pe_parallel(fastq_utils.parse_fastq_list(exported_fastq),
+                                                           self.parallel)
+        # One step, not three: the clean-up rewrites the exported files in
+        # place, so it can only ever be redone together with the export.
+        steps.step('export_reads', 'Exporting reads for post-processing', export_reads, needs=[current],
+                   outputs=['exported_reads'], params=dict(layout, remove_empties=extract_its))
+        current, reimport_folder = 'export_reads', export_folder
+
+        if size_filtering:
+            size_folder = out / 'size_filtered'
+
+            def filter_by_size():
+                size_folder.mkdir(parents=True, exist_ok=True)
+                exported_fastq = fastq_utils.list_fastq(export_folder)
+                if self.single:
+                    size_filter.size_select_se_parallel(exported_fastq, size_folder, self.min_len, self.max_len,
+                                                        self.cpu, self.parallel)
+                else:
+                    size_filter.size_select_pe_parallel(fastq_utils.parse_fastq_list(exported_fastq), size_folder,
+                                                        self.min_len, self.max_len, self.cpu, self.parallel)
+            steps.step('size_filter', 'Filtering reads based on size', filter_by_size, needs=[current],
+                       outputs=['size_filtered'],
+                       params=dict(layout, min_len=self.min_len, max_len=self.max_len,
+                                   bbmap=provenance.parse_bbduk_version(self._bbduk_version())))
+            current, reimport_folder = 'size_filter', size_folder
+
+        steps.step('import', 'Re-importing processed reads into QIIME2',
+                   lambda: self._import(reimport_folder, demux_qza),
+                   needs=[current], outputs=['demux-seqs.qza'], params=layout)
 
     def checks(self):
         if not (self.paired or self.single):
@@ -518,6 +658,10 @@ def build_parser():
                          help='Minimum read length to keep. Default is 0 (no minimum).')
     parser.add_argument('--max-len', type=int, default=0,
                          help='Maximum read length to keep. Default is 0 (no maximum).')
+    parser.add_argument('--restart', action='store_true',
+                         help='Redo every step. By default, running into an output folder that already holds '
+                              'the results of an earlier run resumes it: steps whose inputs and settings have '
+                              'not changed are kept, the others (and every step after them) are redone.')
 
     read_type = parser.add_mutually_exclusive_group(required=True)
     read_type.add_argument('-se', action='store_true', help='Reads are single-end (one fastq file per sample).')

@@ -1,8 +1,10 @@
 import gzip
+import json
 from pathlib import Path
 
 import pytest
 
+from qiime2_its import resume
 from qiime2_its.cli.pipeline import Pipeline, _safe_filename_component, build_parser
 
 REQUIRED = ['-q', 'rachis-qiime2-2026.7', '-i', 'in/', '-o', 'out/', '-m', 'meta.tsv', '-c', 'clf.qza']
@@ -52,6 +54,7 @@ def test_defaults():
     assert args.skip_advanced_stats is False
     assert args.skip_report is False
     assert args.report_metadata_column is None
+    assert args.restart is False
 
 
 def test_advanced_stats_and_report_flags_parse():
@@ -337,6 +340,9 @@ class TestAdvancedStatsAreBestEffort:
         Path(pipeline.metadata_file).write_text(
             'sample-id\tsite\ns1\tA\ns2\tA\ns3\tB\ns4\tB\n')
         pipeline.sample_dict = {f's{i}': [] for i in range(1, 5)}
+        pipeline.steps = resume.StepRunner(pipeline.output_folder, 'test', environment='env')
+        for upstream in ('core_diversity', 'metadata', 'export_frequencies', 'dada2', 'taxonomy', 'taxonomy_biom'):
+            pipeline.steps.add_input(upstream, 'token')
         wrapper = mocker.patch('qiime2_its.cli.pipeline.qiime_wrapper')
         wrapper.beta_group_significance.side_effect = subprocess.CalledProcessError(1, 'qiime')
 
@@ -393,3 +399,183 @@ class TestWriteRunMetadata:
         pipeline._write_run_metadata()
 
         assert build_metadata.call_args.kwargs['conda_env'] == 'rachis-qiime2-2027.1'
+
+
+class TestResume:
+    """Which steps a second run into the same output folder redoes. QIIME2
+    is mocked, so each step's outputs are faked as empty files: what's
+    tested is the dependencies the pipeline declares between its steps."""
+
+    ALL_CORE = {'import', 'demux_summary', 'dada2', 'export_biom', 'table_summary', 'seq_summary', 'phylogeny',
+                'core_diversity', 'rarefaction', 'taxonomy', 'taxonomy_biom', 'barplot', 'export_frequencies',
+                'export_dada2_stats'}
+    ADVANCED = {'alpha_group_significance', 'beta_group_significance', 'export_ordinations', 'taxa_collapse',
+                'sample_classifiers'}
+
+    @pytest.fixture
+    def run(self, mocker, tmp_path, monkeypatch):
+        monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
+        in_folder = tmp_path / 'in'
+        in_folder.mkdir()
+        for sample in ('s1', 's2', 's3', 's4'):
+            with gzip.open(in_folder / f'{sample}_bc_L001_R1_001.fastq.gz', 'wt') as f:
+                f.write(f'@{sample}\nACGT\n+\nIIII\n')
+        (tmp_path / 'meta.tsv').write_text('sample-id\tsite\ns1\tA\ns2\tA\ns3\tB\ns4\tB\n')
+        (tmp_path / 'clf.qza').write_bytes(b'classifier')
+
+        wrapper = mocker.patch('qiime2_its.cli.pipeline.qiime_wrapper')
+        wrapper.qiime_info.return_value = 'System versions\nq2cli version: 2026.7.0\n'
+        mocker.patch('qiime2_its.cli.pipeline.biom_utils')
+        mocker.patch('qiime2_its.cli.pipeline.size_filter.bbduk_version', return_value=None)
+
+        real_step = resume.StepRunner.step
+
+        def step_faking_outputs(self, name, description, action, *, outputs, **kwargs):
+            def fake_action():
+                action()
+                for output in outputs:
+                    path = self.output_folder / output.replace('*', 'site')
+                    if '.' in path.name:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text('')
+                    else:  # the pipeline's folder outputs have no extension
+                        path.mkdir(parents=True, exist_ok=True)
+            return real_step(self, name, description, fake_action, outputs=outputs, **kwargs)
+        mocker.patch.object(resume.StepRunner, 'step', step_faking_outputs)
+
+        def run(*extra):
+            """Run the pipeline; returns the names of the steps it actually ran."""
+            args = build_parser().parse_args(
+                ['-q', 'rachis-qiime2-2026.7', '-i', str(in_folder), '-o', str(tmp_path / 'out'),
+                 '-m', str(tmp_path / 'meta.tsv'), '-c', str(tmp_path / 'clf.qza'), '-se', '--skip-report',
+                 *extra])
+            pipeline = Pipeline(args)
+            return {entry['step'] for entry in pipeline.steps.summary() if entry['status'] == resume.EXECUTED}
+        run.tmp_path = tmp_path
+        run.wrapper = wrapper
+        return run
+
+    def test_first_run_runs_every_step_and_an_identical_second_run_none(self, run):
+        assert run() == self.ALL_CORE | self.ADVANCED
+        assert run() == set()
+
+    def test_thread_and_parallelism_settings_redo_nothing(self, run):
+        run()
+        assert run('-t', '2', '-p', '2') == set()
+
+    def test_sampling_depth_redoes_only_the_diversity_steps(self, run):
+        run()
+        assert run('--sampling-depth', '50') == {'core_diversity', 'alpha_group_significance',
+                                                 'beta_group_significance', 'export_ordinations'}
+
+    def test_rarefaction_depth_redoes_only_the_rarefaction_plot(self, run):
+        run()
+        assert run('--max-rarefaction-depth', '500') == {'rarefaction'}
+
+    def test_a_dada2_setting_keeps_the_import_and_redoes_the_rest(self, run):
+        run()
+        assert run('--max-ee', '5') == (self.ALL_CORE | self.ADVANCED) - {'import', 'demux_summary'}
+
+    def test_an_edited_metadata_file_keeps_denoising_phylogeny_and_taxonomy(self, run):
+        run()
+        (run.tmp_path / 'meta.tsv').write_text('sample-id\tsite\ns1\tA\ns2\tB\ns3\tA\ns4\tB\n')
+        assert run() == {'table_summary', 'core_diversity', 'rarefaction', 'barplot', 'export_frequencies',
+                         'alpha_group_significance', 'beta_group_significance', 'export_ordinations',
+                         'sample_classifiers'}
+
+    def test_another_classifier_redoes_only_what_uses_the_taxonomy(self, run):
+        run()
+        (run.tmp_path / 'clf.qza').write_bytes(b'another classifier')
+        assert run() == {'taxonomy', 'taxonomy_biom', 'barplot', 'taxa_collapse'}
+
+    def test_a_changed_fastq_file_redoes_everything(self, run):
+        run()
+        with gzip.open(run.tmp_path / 'in' / 's1_bc_L001_R1_001.fastq.gz', 'wt') as f:
+            f.write('@s1\nTTTT\n+\nIIII\n')
+        assert run() == self.ALL_CORE | self.ADVANCED
+
+    def test_another_qiime2_release_redoes_everything(self, run):
+        run()
+        run.wrapper.qiime_info.return_value = 'System versions\nq2cli version: 2027.1.0\n'
+        assert run() == self.ALL_CORE | self.ADVANCED
+
+    def test_restart_redoes_everything(self, run):
+        run()
+        assert run('--restart') == self.ALL_CORE | self.ADVANCED
+
+    def test_switching_on_its_extraction_reimports_through_itsxpress(self, run, mocker):
+        mocker.patch('qiime2_its.cli.pipeline.itsxpress_wrapper.trim_single')
+        mocker.patch('qiime2_its.cli.pipeline.fastq_utils.remove_empties_se_parallel')
+        mocker.patch('qiime2_its.cli.pipeline.fastq_utils.strip_non_fastq_files')
+        run()
+        executed = run('--extract-its2')
+        assert {'import_raw', 'extract_its', 'export_reads', 'import', 'dada2'} <= executed
+        assert (run.tmp_path / 'out' / 'demux-seqs.qza').exists()
+
+    def test_skipping_the_advanced_stats_keeps_an_earlier_runs_while_still_valid(self, run):
+        out = run.tmp_path / 'out'
+        run()
+        assert run('--skip-advanced-stats') == set()
+        assert (out / 'alpha-group-significance-site.qzv').exists()
+        assert (out / 'sample-classifier-site').exists()
+        assert run() == set()  # asked for again: nothing to compute
+
+    def test_skipping_the_advanced_stats_removes_those_a_change_made_stale(self, run):
+        """The report is built from whatever the folder holds: stats of
+        another sampling depth would be shown as this run's."""
+        out = run.tmp_path / 'out'
+        run()
+        assert run('--skip-advanced-stats', '--sampling-depth', '50') == {'core_diversity'}
+        assert not (out / 'alpha-group-significance-site.qzv').exists()
+        assert not (out / 'beta-group-significance-site.qzv').exists()
+        assert (out / 'core-metrics-results').exists()
+        # Not computed from the diversity results: still valid, kept.
+        assert (out / 'sample-classifier-site').exists()
+        assert (out / 'table-genus.qza').exists()
+        assert run('--sampling-depth', '50') == {'alpha_group_significance', 'beta_group_significance',
+                                                 'export_ordinations'}
+
+    def test_switching_off_its_extraction_removes_its_intermediates(self, run, mocker):
+        mocker.patch('qiime2_its.cli.pipeline.itsxpress_wrapper.trim_single')
+        mocker.patch('qiime2_its.cli.pipeline.fastq_utils.remove_empties_se_parallel')
+        mocker.patch('qiime2_its.cli.pipeline.fastq_utils.strip_non_fastq_files')
+        out = run.tmp_path / 'out'
+        run('--extract-its2')
+        assert (out / 'its-demux-seqs.qza').exists()
+        run()
+        assert not (out / 'its-demux-seqs.qza').exists()
+        assert not (out / 'exported_reads').exists()
+        assert (out / 'demux-seqs.qza').exists()
+
+    def test_run_metadata_records_which_steps_were_kept(self, run):
+        run()
+        run('--sampling-depth', '50')
+        steps = json.loads((run.tmp_path / 'out' / 'run_metadata.json').read_text())['steps']
+        status = {entry['step']: entry['status'] for entry in steps}
+        assert status['dada2'] == 'reused'
+        assert status['core_diversity'] == 'run'
+
+    def test_a_report_is_rebuilt_on_every_run(self, run, mocker):
+        build_report = mocker.patch('qiime2_its.cli.pipeline.report.build_report')
+        run()
+        build_report.assert_not_called()  # the fixture passes --skip-report
+
+        args = build_parser().parse_args(
+            ['-q', 'rachis-qiime2-2026.7', '-i', str(run.tmp_path / 'in'), '-o', str(run.tmp_path / 'out'),
+             '-m', str(run.tmp_path / 'meta.tsv'), '-c', str(run.tmp_path / 'clf.qza'), '-se'])
+        for _ in range(2):
+            pipeline = Pipeline(args)
+            assert [e['status'] for e in pipeline.steps.summary() if e['step'] == 'report'] == ['run']
+        assert build_report.call_count == 2
+
+    def test_skip_report_keeps_an_earlier_report_only_while_nothing_changed(self, run, mocker):
+        mocker.patch('qiime2_its.cli.pipeline.report.build_report')
+        out = run.tmp_path / 'out'
+        Pipeline(build_parser().parse_args(
+            ['-q', 'rachis-qiime2-2026.7', '-i', str(run.tmp_path / 'in'), '-o', str(out),
+             '-m', str(run.tmp_path / 'meta.tsv'), '-c', str(run.tmp_path / 'clf.qza'), '-se']))
+        assert (out / 'report.pdf').exists()
+        run()  # the fixture passes --skip-report
+        assert (out / 'report.pdf').exists()
+        run('--max-rarefaction-depth', '500')
+        assert not (out / 'report.pdf').exists()
