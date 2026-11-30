@@ -6,7 +6,9 @@ on:
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    # Python 3.9 has no setup-python build for the ubuntu-latest image
+    # (Ubuntu 26.04), so that one job stays on 24.04.
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     strategy:
       matrix:
         python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]

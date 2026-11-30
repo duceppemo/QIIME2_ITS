@@ -110,10 +110,18 @@ def _extract_json_object(text, start):
 
 def parse_alpha_group_significance(qzv_path):
     """Parse an alpha-group-significance .qzv. Returns
-    {column_name: {'h_statistic': float, 'p_value': float, 'groups': {group_name: [values]}}}
+    {column_name: {'h_statistic': float, 'p_value': float, 'groups': {group_name: [values]},
+                   'n_undefined': int}}
     for every categorical column QIIME2 tested. `groups` is the same raw
     per-group alpha-diversity values QIIME2 itself plots, reused here instead
     of needing a separate alpha-vector export just to draw a boxplot.
+
+    A sample's value can be undefined: Pielou's evenness is H / ln(S), which
+    is 0/0 for a sample left with a single feature. q2-diversity keeps such
+    a sample in its group as NaN, which pandas' to_json() writes as `null`.
+    Those are dropped from `groups` (a group can end up empty) and counted
+    in `n_undefined` -- the same samples QIIME2's own Kruskal-Wallis test
+    already leaves out, so `groups` stays the data H and p describe.
     """
     results = {}
     with zipfile.ZipFile(qzv_path) as zf:
@@ -131,6 +139,7 @@ def parse_alpha_group_significance(qzv_path):
                 continue
 
             groups = {}
+            n_undefined = 0
             args_start = content.index('(') + 1
             first_comma = content.index(',', args_start)
             group_data_start = content.find('{', first_comma)
@@ -138,12 +147,15 @@ def parse_alpha_group_significance(qzv_path):
                 group_data = _extract_json_object(content, group_data_start)
                 for label, values in zip(group_data.get('index') or [], group_data.get('data') or []):
                     group_name = label.rsplit(' (n=', 1)[0] if ' (n=' in label else label
-                    groups[group_name] = values
+                    defined = [v for v in values if v is not None]
+                    n_undefined += len(values) - len(defined)
+                    groups[group_name] = defined
 
             results[column] = {
                 'h_statistic': float(stat_match.group(1)),
                 'p_value': float(stat_match.group(2)),
                 'groups': groups,
+                'n_undefined': n_undefined,
             }
     return results
 

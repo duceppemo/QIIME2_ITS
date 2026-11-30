@@ -599,6 +599,20 @@ class TestAlphaBoxplotFigure:
         import matplotlib.pyplot as plt
         plt.close(fig)
 
+    def test_omitted_undefined_samples_are_noted_on_that_metric_only(self):
+        import matplotlib.pyplot as plt
+        alpha_results = {
+            'evenness': {'site': {'groups': {'siteA': [0.5, 0.7], 'siteB': []}, 'n_undefined': 2}},
+            'shannon': {'site': {'groups': {'siteA': [1, 2, 3], 'siteB': [4]}, 'n_undefined': 0}},
+        }
+        fig = report._alpha_boxplot_figure(alpha_results, 'site')
+        titles = [ax.get_title() for ax in fig.axes if ax.get_visible()]
+        assert titles == ['evenness\n(2 samples with undefined value omitted)', 'shannon']
+        # siteB has no defined evenness value left: it keeps its tick label
+        # (the group exists) but draws nothing.
+        assert [t.get_text() for t in fig.axes[0].get_xticklabels()] == ['siteA', 'siteB']
+        plt.close(fig)
+
     def test_many_groups_rotate_labels_fully_vertical(self):
         """Regression test: 45-degree labels' horizontal footprint grows
         with label length, so a column with many (real example: 14)
