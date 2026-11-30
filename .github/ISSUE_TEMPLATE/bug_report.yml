@@ -1,0 +1,50 @@
+name: Bug report
+description: A run failed, or produced something wrong.
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The complete command you ran.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: qiime2-its version
+      description: Output of `qiime2-its --version`.
+      placeholder: qiime2-its 0.4.0
+    validations:
+      required: true
+  - type: input
+    id: qiime2
+    attributes:
+      label: QIIME2 environment
+      description: Name of the conda environment, or the QIIME2 release.
+      placeholder: rachis-qiime2-2026.7
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log of the failed step
+      description: >-
+        The content of `<output>/logs/<step>.log` (the last line qiime2-its printed names the file),
+        or the end of the terminal output for versions before 0.4.0.
+      render: text
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: >-
+        Sequencing platform, single-end or paired-end, number of samples. Attaching
+        `<output>/run_metadata.json` helps: it records the parameters, inputs and plugin versions.

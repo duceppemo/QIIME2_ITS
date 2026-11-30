@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation (wiki)
+    url: https://github.com/duceppemo/QIIME2_ITS/wiki
+    about: Installation, usage, the report, a worked example.
+  - name: Troubleshooting / FAQ
+    url: https://github.com/duceppemo/QIIME2_ITS/wiki/Troubleshooting-FAQ
+    about: Common error messages and what to do about them.
+  - name: QIIME2 forum
+    url: https://forum.qiime2.org
+    about: Questions about QIIME2 itself, its plugins, or how to interpret results.

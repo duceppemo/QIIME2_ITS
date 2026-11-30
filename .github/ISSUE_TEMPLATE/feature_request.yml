@@ -1,0 +1,20 @@
+name: Feature request
+description: Something the pipeline or the report should do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you are trying to do
+      description: The analysis or situation behind the request, not only the proposed solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: A new option, a new page in the report, a change of behavior.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do today instead
