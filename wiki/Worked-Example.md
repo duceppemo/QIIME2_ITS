@@ -52,7 +52,7 @@ THREADS=40 PARALLEL=10 bash $EX/04_run_pipeline.sh   # -> ./output/report.pdf
 The analysis itself is a single command, everything else left at its default:
 
 ```bash
-qiime2-its -q rachis-qiime2-2026.7 \
+qiime2-its \
     -i raw_reads -o output -m metadata.tsv -c classifier/unite-classifier.qza \
     -pe --extract-its2 --taxa Fungi -t 40 -p 10
 ```
@@ -60,7 +60,8 @@ qiime2-its -q rachis-qiime2-2026.7 \
 The published run used `qiime2-its` 0.3.2 on QIIME2 2026.7 and took **3 h 28 min** with 40 threads
 on a 64-core workstation. Expect small numerical differences if you re-run it, not different
 conclusions: 0.3.2 drew its rarefaction, sample classifiers and PERMANOVA permutations unseeded,
-where current versions use [`--seed`](Pipeline-Usage#reproducibility---seed).
+where current versions use [`--seed`](Pipeline-Usage#reproducibility---seed). (The command on the
+report's provenance page also has `-q rachis-qiime2-2026.7`, which 0.3.2 still required.)
 
 | Script | What it does |
 |---|---|

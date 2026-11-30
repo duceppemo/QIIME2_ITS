@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1096" width="1000" height="1096" role="img" aria-labelledby="title desc">
+<title id="title">What qiime2-its does, from fastq files to the PDF report</title>
+<desc id="desc">Five stages. 1, your inputs: fastq reads, a metadata file and a classifier. 2, optional read preparation: reverse complement, ITS1 or ITS2 extraction with ITSxpress, read-length filtering with BBDuk. 3, core analysis: DADA2 denoises the reads into ASVs; a phylogenetic tree leads to alpha and beta diversity and rarefaction curves; taxonomy leads to a composition bar plot and an ASV table with taxonomy. 4, advanced statistics: Kruskal-Wallis, PERMANOVA, genus-level composition, sample classifiers. 5, outputs: a PDF report, result tables, QIIME2 artifacts, logs and provenance.</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 L9 5 L1 9 Z" fill="#8a97a8"/></marker></defs>
+<rect x="0.5" y="0.5" width="999" height="1095" rx="20" fill="#ffffff" stroke="#d5dbe3"/>
+<rect x="30" y="30" width="940" height="136" rx="16" fill="#eef2f8"/>
+<circle cx="67" cy="56" r="13" fill="#0d2c5a"/>
+<text x="67" y="61" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle">1</text>
+<text x="92" y="61" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0d2c5a" text-anchor="start" letter-spacing="1.2">YOUR INPUTS</text>
+<rect x="54" y="80" width="281.333" height="62" rx="10" fill="#ffffff" stroke="#0d2c5a" stroke-width="1.6"/>
+<text x="194.667" y="107" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">FASTQ reads</text>
+<text x="194.667" y="126" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">single-end or paired-end</text>
+<rect x="359.333" y="80" width="281.333" height="62" rx="10" fill="#ffffff" stroke="#0d2c5a" stroke-width="1.6"/>
+<text x="500" y="107" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Metadata file</text>
+<text x="500" y="126" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">what each sample is</text>
+<rect x="664.667" y="80" width="281.333" height="62" rx="10" fill="#ffffff" stroke="#0d2c5a" stroke-width="1.6"/>
+<text x="805.333" y="107" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Classifier</text>
+<text x="805.333" y="126" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">UNITE, NCBI or your own sequences</text>
+<path d="M500 173 V196" fill="none" stroke="#8a97a8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="30" y="204" width="940" height="136" rx="16" fill="#eaf3fc"/>
+<circle cx="67" cy="230" r="13" fill="#1f73c4"/>
+<text x="67" y="235" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle">2</text>
+<text x="92" y="235" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#1f73c4" text-anchor="start" letter-spacing="1.2">READ PREPARATION</text>
+<text x="946" y="235" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="end">optional: each step runs only when its flag is given</text>
+<rect x="54" y="254" width="270.667" height="62" rx="10" fill="#ffffff" stroke="#1f73c4" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="189.333" y="281" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Reverse complement</text>
+<text x="189.333" y="300" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="400" fill="#5b6677" text-anchor="middle">-rc</text>
+<rect x="364.667" y="254" width="270.667" height="62" rx="10" fill="#ffffff" stroke="#1f73c4" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="500" y="281" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Extract ITS1 or ITS2 · ITSxpress</text>
+<text x="500" y="300" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="400" fill="#5b6677" text-anchor="middle">--extract-its1 / --extract-its2</text>
+<rect x="675.333" y="254" width="270.667" height="62" rx="10" fill="#ffffff" stroke="#1f73c4" stroke-width="1.6" stroke-dasharray="6 4"/>
+<text x="810.667" y="281" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Filter reads by length · BBDuk</text>
+<text x="810.667" y="300" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="400" fill="#5b6677" text-anchor="middle">--min-len / --max-len</text>
+<path d="M332.667 285 H355.667" fill="none" stroke="#8a97a8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M643.333 285 H666.333" fill="none" stroke="#8a97a8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M500 347 V370" fill="none" stroke="#8a97a8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="30" y="378" width="940" height="340" rx="16" fill="#e7f5f0"/>
+<circle cx="67" cy="404" r="13" fill="#0f8a6e"/>
+<text x="67" y="409" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle">3</text>
+<text x="92" y="409" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#0f8a6e" text-anchor="start" letter-spacing="1.2">CORE ANALYSIS</text>
+<rect x="350" y="428" width="300" height="62" rx="10" fill="#ffffff" stroke="#0f8a6e" stroke-width="1.6"/>
+<text x="500" y="455" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Denoise reads into ASVs</text>
+<text x="500" y="474" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">DADA2</text>
+<rect x="121" y="530" width="300" height="62" rx="10" fill="#ffffff" stroke="#0f8a6e" stroke-width="1.6"/>
+<text x="271" y="557" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Build the phylogenetic tree</text>
+<text x="271" y="576" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">MAFFT + FastTree</text>
+<rect x="579" y="530" width="300" height="62" rx="10" fill="#ffffff" stroke="#0f8a6e" stroke-width="1.6"/>
+<text x="729" y="557" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Assign taxonomy to each ASV</text>
+<text x="729" y="576" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">with your classifier</text>
+<rect x="54" y="632" width="205" height="62" rx="10" fill="#ffffff" stroke="#0f8a6e" stroke-width="1.6"/>
+<text x="156.5" y="659" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Alpha &amp; beta diversity</text>
+<text x="156.5" y="678" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">rarefied to a common depth</text>
+<rect x="283" y="632" width="205" height="62" rx="10" fill="#ffffff" stroke="#0f8a6e" stroke-width="1.6"/>
+<text x="385.5" y="659" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Rarefaction curves</text>
+<text x="385.5" y="678" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">sequencing depth check</text>
+<rect x="512" y="632" width="205" height="62" rx="10" fill="#ffffff" stroke="#0f8a6e" stroke-width="1.6"/>
+<text x="614.5" y="659" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Composition bar plot</text>
+<text x="614.5" y="678" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">who is in each sample</text>
+<rect x="741" y="632" width="205" height="62" rx="10" fill="#ffffff" stroke="#0f8a6e" stroke-width="1.6"/>
+<text x="843.5" y="659" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">ASV table + taxonomy</text>
+<text x="843.5" y="678" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">BIOM format</text>
+<path d="M500 490 V502 Q500 510 492 510 H279 Q271 510 271 518 V528" fill="none" stroke="#8a97a8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M500 490 V502 Q500 510 508 510 H721 Q729 510 729 518 V528" fill="none" stroke="#8a97a8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M271 592 V604 Q271 612 263 612 H164.5 Q156.5 612 156.5 620 V630" fill="none" stroke="#8a97a8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M271 592 V604 Q271 612 279 612 H377.5 Q385.5 612 385.5 620 V630" fill="none" stroke="#8a97a8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M729 592 V604 Q729 612 721 612 H622.5 Q614.5 612 614.5 620 V630" fill="none" stroke="#8a97a8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M729 592 V604 Q729 612 737 612 H835.5 Q843.5 612 843.5 620 V630" fill="none" stroke="#8a97a8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M500 725 V748" fill="none" stroke="#8a97a8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="30" y="756" width="940" height="136" rx="16" fill="#fdf3e6"/>
+<circle cx="67" cy="782" r="13" fill="#d97a0d"/>
+<text x="67" y="787" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle">4</text>
+<text x="92" y="787" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#d97a0d" text-anchor="start" letter-spacing="1.2">ADVANCED STATISTICS</text>
+<text x="946" y="787" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="end">on by default; skip with --skip-advanced-stats</text>
+<rect x="54" y="806" width="205" height="62" rx="10" fill="#ffffff" stroke="#d97a0d" stroke-width="1.6"/>
+<text x="156.5" y="833" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Alpha diversity by group</text>
+<text x="156.5" y="852" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">Kruskal-Wallis test</text>
+<rect x="283" y="806" width="205" height="62" rx="10" fill="#ffffff" stroke="#d97a0d" stroke-width="1.6"/>
+<text x="385.5" y="833" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Beta diversity by group</text>
+<text x="385.5" y="852" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">PERMANOVA</text>
+<rect x="512" y="806" width="205" height="62" rx="10" fill="#ffffff" stroke="#d97a0d" stroke-width="1.6"/>
+<text x="614.5" y="833" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Genus-level composition</text>
+<text x="614.5" y="852" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">relative abundance</text>
+<rect x="741" y="806" width="205" height="62" rx="10" fill="#ffffff" stroke="#d97a0d" stroke-width="1.6"/>
+<text x="843.5" y="833" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Sample classifiers</text>
+<text x="843.5" y="852" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="middle">random forest</text>
+<path d="M500 899 V922" fill="none" stroke="#8a97a8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="30" y="930" width="940" height="136" rx="16" fill="#efedf9"/>
+<circle cx="67" cy="956" r="13" fill="#4a3f9f"/>
+<text x="67" y="961" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#ffffff" text-anchor="middle">5</text>
+<text x="92" y="961" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#4a3f9f" text-anchor="start" letter-spacing="1.2">WHAT YOU GET</text>
+<text x="946" y="961" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#5b6677" text-anchor="end">the report is on by default; skip with --skip-report</text>
+<rect x="54" y="980" width="205" height="62" rx="10" fill="#ffffff" stroke="#4a3f9f" stroke-width="1.6"/>
+<text x="156.5" y="1007" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">PDF report</text>
+<text x="156.5" y="1026" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="400" fill="#5b6677" text-anchor="middle">report.pdf</text>
+<rect x="283" y="980" width="205" height="62" rx="10" fill="#ffffff" stroke="#4a3f9f" stroke-width="1.6"/>
+<text x="385.5" y="1007" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Result tables</text>
+<text x="385.5" y="1026" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="400" fill="#5b6677" text-anchor="middle">report_tables/*.tsv</text>
+<rect x="512" y="980" width="205" height="62" rx="10" fill="#ffffff" stroke="#4a3f9f" stroke-width="1.6"/>
+<text x="614.5" y="1007" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">QIIME2 artifacts</text>
+<text x="614.5" y="1026" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="400" fill="#5b6677" text-anchor="middle">.qza and .qzv files</text>
+<rect x="741" y="980" width="205" height="62" rx="10" fill="#ffffff" stroke="#4a3f9f" stroke-width="1.6"/>
+<text x="843.5" y="1007" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" fill="#14233b" text-anchor="middle">Logs and provenance</text>
+<text x="843.5" y="1026" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="400" fill="#5b6677" text-anchor="middle">logs/, run_metadata.json</text>
+</svg>

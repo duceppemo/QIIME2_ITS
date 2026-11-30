@@ -25,7 +25,6 @@ THREADS="${THREADS:-8}"      # total CPUs
 PARALLEL="${PARALLEL:-4}"    # samples processed at once (per-sample steps)
 
 qiime2-its \
-    -q "$CONDA_DEFAULT_ENV" \
     -i raw_reads \
     -o output \
     -m "$METADATA" \

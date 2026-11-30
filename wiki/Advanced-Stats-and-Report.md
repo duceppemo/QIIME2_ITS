@@ -9,10 +9,12 @@ taxonomy → barplot), `qiime2-its` also runs:
    for each of Faith's PD, observed features, Shannon, and evenness — but only if the metadata file
    has at least one categorical column with a repeated (not all-unique) and varying (not all-same)
    value; otherwise it's skipped with a message, since the action itself fails outright for the
-   whole metadata file rather than degrading per-column.
+   whole metadata file rather than degrading per-column. A metric QIIME2 still fails on (every
+   sample with the same value, say) is skipped with a message; the others are tested.
 2. **Beta diversity group significance** (`qiime diversity beta-group-significance`, PERMANOVA)
    against Bray-Curtis and unweighted UniFrac, for every "eligible" categorical metadata column: ≥2
-   distinct values, at least two of them held by ≥2 samples each.
+   distinct values, at least two of them held by ≥2 samples each. A column QIIME2 refuses anyway
+   is skipped with a message, not fatal to the run.
 3. **Genus-level composition**: `qiime taxa collapse` (capped to whatever taxonomic depth the
    classifier actually resolved for this dataset — a classifier commonly won't reach genus for
    reads unrelated to its training set, and requesting a deeper level than that fails outright) +

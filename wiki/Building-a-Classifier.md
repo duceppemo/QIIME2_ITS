@@ -34,8 +34,7 @@ extract, import, and train from it directly:
 ```bash
 qiime2-its-train-unite \
     -u ~/Downloads/sh_qiime_release_19.02.2025.tgz \
-    -o /db/UNITE \
-    -q rachis-qiime2-2026.7
+    -o /db/UNITE
 ```
 `-u` also accepts a URL, but only if it resolves directly to the archive file -- most current UNITE
 download links do not.

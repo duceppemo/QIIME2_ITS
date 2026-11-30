@@ -1,0 +1,33 @@
+Resuming: /home/bioinfo/prog/QIIME2_ITS/validation/output/multi_sample_advanced_stats holds the results of an earlier run. Steps whose inputs and settings are unchanged are kept; pass --restart to redo them all.
+Checking input files against what was already processed...
+Importing data into QIIME2: already done, kept.
+Extracting ITS region with ITSxpress: already done, kept.
+Exporting reads for post-processing: already done, kept.
+Re-importing processed reads into QIIME2: already done, kept.
+Summarizing imported reads: already done, kept.
+Denoising data with DADA2: already done, kept.
+Exporting BIOM table: already done, kept.
+Summarizing feature table: already done, kept.
+Summarizing representative sequences: already done, kept.
+Aligning representative sequences and building phylogenetic tree: already done, kept.
+Analyzing alpha and beta diversity: already done, kept.
+Creating rarefaction plot: already done, kept.
+Assigning taxonomy to representative sequences: already done, kept.
+Exporting taxonomy and BIOM table with taxonomy: already done, kept.
+Creating bar plot of sample composition: already done, kept.
+Computing rarefaction curves for the report: already done, kept.
+Exporting sample read-frequency table: already done, kept.
+Exporting DADA2 denoising stats: already done, kept.
+Testing alpha diversity group significance: already done, kept.
+Exporting alpha diversity values: already done, kept.
+Computing alpha diversity group significance for the report: already done, kept.
+Testing beta diversity group significance: already done, kept.
+Exporting PCoA ordinations and distance matrices: already done, kept.
+Computing beta diversity group significance for the report: already done, kept.
+Collapsing feature table to genus level: already done, kept.
+Training sample classifiers for eligible metadata columns: already done, kept.
+Computing sample classifier accuracy for the report: already done, kept.
+Writing run provenance metadata...
+Building PDF report...
+Report written to /home/bioinfo/prog/QIIME2_ITS/validation/output/multi_sample_advanced_stats/report.pdf
+DONE!

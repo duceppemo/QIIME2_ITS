@@ -216,6 +216,9 @@ for what these actually produce.
 Reverse-complements every fastq file (gzipped or not) found recursively under an input folder:
 ```
 usage: qiime2-its-rc [-h] -i /input_folder/ -o /modified_fastq/ [-t N]
+                     [--version]
 ```
+The output folder must be different from, and not inside, the input folder. `-t` defaults to every
+CPU the machine has.
 
 Next: [Advanced stats and the PDF report](Advanced-Stats-and-Report).

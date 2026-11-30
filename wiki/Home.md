@@ -9,6 +9,16 @@ the `qiime itsxpress` plugin to extract the ITS1/ITS2 region and DADA2 for denoi
 phylogeny, diversity, taxonomic classification, and (by default) diversity/composition/classifier
 statistics and a PDF summary report.
 
+## The pipeline at a glance
+
+![What qiime2-its does: inputs, optional read preparation, core analysis, advanced statistics, outputs](https://raw.githubusercontent.com/duceppemo/QIIME2_ITS/master/docs/pipeline_flowchart.svg)
+
+Dashed boxes are optional steps. A run can be [resumed](Pipeline-Usage#resuming-a-run): finished
+steps are kept, and only what a change affects is redone. Details of each stage:
+[Pipeline usage](Pipeline-Usage), [Advanced stats and the PDF report](Advanced-Stats-and-Report).
+
+## Where to find what
+
 The [README](https://github.com/duceppemo/QIIME2_ITS#readme) covers a quick install and a minimal
 run. Everything else lives here:
 

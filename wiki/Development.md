@@ -53,8 +53,9 @@ tests/                    unit tests, one file per module above
 validation/                real-data end-to-end validation (see Validation-Suite)
 ```
 
-The wrapper modules (`qiime_wrapper.py`, `itsxpress_wrapper.py`, `size_filter.py`) each build one
-external-tool command per function and run it with `subprocess.run(cmd, check=True)`. Their tests
+The wrapper modules (`qiime_wrapper.py`, `itsxpress_wrapper.py`, `biom_utils.py`, `size_filter.py`)
+each build one external-tool command per function, run it with `subprocess.run` and fail the step
+if it exits non-zero (`size_filter.py` also captures BBDuk's report for the step's log). Their tests
 mock `subprocess.run` and assert the constructed argv — this catches *our* bugs, not whether the
 installed QIIME2 version still accepts that command; that's what the
 [validation suite](Validation-Suite) is for.
@@ -68,6 +69,10 @@ through the same review/diff/history as code changes instead of being editable, 
 from the GitHub web UI. To change a page: edit the file under `wiki/`, commit it here as usual, then
 run `scripts/sync_wiki.sh` to push the current contents of `wiki/` live to the GitHub wiki (it clones
 the wiki repo to a temp dir, mirrors `wiki/*.md` onto it, and pushes — nothing to set up beforehand).
+
+The flowchart on the Home page is `docs/pipeline_flowchart.svg`, drawn by
+`scripts/make_flowchart.py`: edit the stages in the script and run it again when the pipeline's
+steps change, rather than editing the SVG by hand.
 
 ## Migrating from the pre-0.2 flat scripts
 
