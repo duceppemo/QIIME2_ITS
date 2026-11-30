@@ -1,11 +1,14 @@
+import dataclasses
 import gzip
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from qiime2_its import resume
-from qiime2_its.cli.pipeline import Pipeline, _safe_filename_component, build_parser
+from qiime2_its import report_tables, resume
+from qiime2_its.cli import pipeline as pipeline_module
+from qiime2_its.cli.pipeline import Pipeline, Settings, _safe_filename_component, build_parser
 
 REQUIRED = ['-q', 'rachis-qiime2-2026.7', '-i', 'in/', '-o', 'out/', '-m', 'meta.tsv', '-c', 'clf.qza']
 
@@ -76,6 +79,163 @@ def test_dada2_overrides_parse():
     assert args.sampling_depth == 50
 
 
+def test_the_environment_name_is_no_longer_required():
+    args = build_parser().parse_args(['-i', 'in/', '-o', 'out/', '-m', 'meta.tsv', '-c', 'clf.qza', '-se'])
+    assert args.qiime2 is None
+
+
+def test_seed_defaults_to_a_fixed_value_so_that_a_rerun_gives_the_same_numbers():
+    assert build_parser().parse_args(REQUIRED + ['-se']).seed == 42
+    assert build_parser().parse_args(REQUIRED + ['-se', '--seed', '7']).seed == 7
+
+
+class TestSettings:
+    def _settings(self, *extra):
+        return Settings.from_args(build_parser().parse_args(REQUIRED + ['-se', *extra]))
+
+    def test_building_settings_and_a_pipeline_runs_nothing(self, mocker, tmp_path):
+        """Pipeline.__init__ used to run the whole pipeline: every test had
+        to stub run() out to get hold of one."""
+        subprocess_run = mocker.patch('subprocess.run')
+        args = build_parser().parse_args(['-i', str(tmp_path / 'in'), '-o', str(tmp_path / 'out'),
+                                          '-m', 'meta.tsv', '-c', 'clf.qza', '-pe'])
+        pipeline = Pipeline(Settings.from_args(args))
+        subprocess_run.assert_not_called()
+        assert not (tmp_path / 'out').exists()
+        assert pipeline.settings.paired is True
+
+    def test_derived_values(self):
+        settings = self._settings('--extract-its2', '--max-ee', '4', '-t', '1', '-p', '8')
+        assert settings.paired is False
+        assert settings.region == 'ITS2'
+        assert settings.max_ee_r == 4.0  # follows --max-ee unless given
+        assert settings.parallel == 1  # never more processes than threads
+        assert self._settings().region is None
+        assert self._settings('--max-ee', '4', '--max-ee-r', '6').max_ee_r == 6.0
+
+    def test_settings_cannot_be_changed_once_built(self):
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            self._settings().seed = 1
+
+    def test_every_argument_is_kept_for_the_provenance_record(self):
+        cli_args = self._settings('--seed', '7').cli_args
+        assert cli_args['seed'] == 7 and cli_args['restart'] is False and 'sampling_depth' in cli_args
+
+    @pytest.mark.parametrize('seed', ['-1', str(2**32)])
+    def test_a_seed_the_random_steps_would_refuse_is_rejected_up_front(self, seed):
+        """scikit-learn takes 0 to 2**32 - 1. Refused there, it would be
+        hours into the run -- and since the sample classifiers are
+        best-effort, as "Skipping classifier" for every column rather
+        than as an error."""
+        with pytest.raises(ValueError, match='--seed must be between 0 and 4294967295'):
+            self._settings('--seed', seed)
+
+    def test_the_largest_seed_is_accepted(self):
+        assert self._settings('--seed', str(2**32 - 1)).seed == 2**32 - 1
+
+    def test_settings_can_be_compared_and_hashed(self):
+        assert self._settings() == self._settings()
+        assert self._settings() != self._settings('--seed', '7')
+        assert len({self._settings(), self._settings()}) == 1
+
+    def test_a_pipeline_handed_parsed_arguments_says_so_instead_of_doing_nothing(self):
+        """Pipeline(args) used to run everything. Accepting it now, and
+        running nothing, would look exactly like a run that worked."""
+        with pytest.raises(TypeError, match=r'Settings\.from_args'):
+            Pipeline(build_parser().parse_args(REQUIRED + ['-se']))
+
+
+class TestMain:
+    @pytest.fixture
+    def argv(self, mocker):
+        mocker.patch('sys.argv', ['qiime2-its', *REQUIRED, '-pe', '--seed', '7'])
+
+    def test_runs_the_pipeline_the_arguments_describe(self, mocker, argv):
+        ran = []
+        mocker.patch.object(Pipeline, 'run', lambda self: ran.append(self.settings))
+        pipeline_module.main()
+        (settings,) = ran
+        assert settings.paired is True and settings.seed == 7
+
+    def test_its_own_messages_are_not_held_back_in_a_buffer(self, mocker, argv):
+        """Redirected to a file, Python block-buffers its output while the
+        tools it runs write straight through: a log then has every
+        "Denoising..." line after the output it announced."""
+        mocker.patch.object(Pipeline, 'run', lambda self: None)
+        stdout = mocker.patch('sys.stdout')
+        pipeline_module.main()
+        stdout.reconfigure.assert_called_once_with(line_buffering=True)
+
+    def test_a_failed_tool_ends_with_where_to_look_and_no_traceback(self, mocker, argv, capsys):
+        """The tool's own error is already on screen; a Python traceback
+        through this program's wrappers would bury it, and the last line
+        left on the terminal should be the log to open."""
+        def run(self):
+            try:
+                raise subprocess.CalledProcessError(1, ['/env/bin/qiime', 'dada2', 'denoise-paired'])
+            except subprocess.CalledProcessError as error:
+                raise resume.StepFailed('dada2', Path('/out/logs/dada2.log')) from error
+        mocker.patch.object(Pipeline, 'run', run)
+
+        with pytest.raises(SystemExit) as exit_info:
+            pipeline_module.main()
+
+        assert exit_info.value.code == ('The "dada2" step failed (qiime exited with status 1). '
+                                        'Its complete output is in /out/logs/dada2.log')
+        assert 'Traceback' not in capsys.readouterr().err
+
+    def test_a_killed_tool_is_reported_as_killed_not_as_having_said_why(self, mocker, argv):
+        """DADA2 running out of memory is the commonest QIIME2 failure
+        there is, and the one where the tool prints nothing at all: "exited
+        with status -9, see its error above" sends people looking for a
+        message that doesn't exist."""
+        def run(self):
+            try:
+                raise subprocess.CalledProcessError(-9, ['qiime', 'dada2', 'denoise-paired'])
+            except subprocess.CalledProcessError as error:
+                raise resume.StepFailed('dada2', Path('/out/logs/dada2.log')) from error
+        mocker.patch.object(Pipeline, 'run', run)
+
+        with pytest.raises(SystemExit) as exit_info:
+            pipeline_module.main()
+
+        assert exit_info.value.code == ('The "dada2" step failed (qiime was killed by SIGKILL -- usually the system '
+                                        'running out of memory). Its complete output is in /out/logs/dada2.log')
+
+    def test_a_failure_that_could_not_be_logged_does_not_name_a_log(self, mocker, argv):
+        def run(self):
+            try:
+                raise subprocess.CalledProcessError(1, ['qiime', 'dada2'])
+            except subprocess.CalledProcessError as error:
+                raise resume.StepFailed('dada2', None) from error
+        mocker.patch.object(Pipeline, 'run', run)
+        with pytest.raises(SystemExit) as exit_info:
+            pipeline_module.main()
+        assert exit_info.value.code == 'The "dada2" step failed (qiime exited with status 1).'
+
+    def test_a_failure_of_this_program_keeps_its_traceback_and_still_ends_with_the_log(self, mocker, argv, capsys):
+        def run(self):
+            try:
+                raise KeyError('a bug in qiime2-its')
+            except KeyError as error:
+                raise resume.StepFailed('report', Path('/out/logs/report.log')) from error
+        mocker.patch.object(Pipeline, 'run', run)
+
+        with pytest.raises(SystemExit) as exit_info:
+            pipeline_module.main()
+
+        assert exit_info.value.code == ('The "report" step failed (KeyError). '
+                                        'Its complete output is in /out/logs/report.log')
+        shown = capsys.readouterr().err
+        assert 'Traceback' in shown and 'a bug in qiime2-its' in shown
+
+    def test_an_error_before_any_step_is_not_swallowed(self, mocker, argv):
+        """checks() refusing the input, for one: raised as it always was."""
+        mocker.patch.object(Pipeline, 'run', side_effect=ValueError('No fastq files found'))
+        with pytest.raises(ValueError, match='No fastq files found'):
+            pipeline_module.main()
+
+
 def test_missing_required_argument_exits():
     parser = build_parser()
     with pytest.raises(SystemExit):
@@ -89,7 +249,7 @@ def test_invalid_taxa_choice_exits():
 
 
 def _make_pipeline(mocker, tmp_path, **overrides):
-    """Build a Pipeline with run() stubbed out, so checks() can be exercised directly."""
+    """Build a Pipeline (not run) whose checks() pass as it stands."""
     parser = build_parser()
     argv = REQUIRED + ['-se']
     args = parser.parse_args(argv)
@@ -105,8 +265,7 @@ def _make_pipeline(mocker, tmp_path, **overrides):
     args.classifier = str(classifier)
     for key, value in overrides.items():
         setattr(args, key, value)
-    mocker.patch.object(Pipeline, 'run', lambda self: None)
-    pipeline = Pipeline(args)
+    pipeline = Pipeline(Settings.from_args(args))
     fq = tmp_path / 'sample_bc_L001_R1_001.fastq.gz'
     with gzip.open(fq, 'wt') as f:
         f.write('@r1\nACGT\n+\nIIII\n')
@@ -176,6 +335,18 @@ class TestPipelineChecks:
         pipeline.checks()
 
         assert 'some-other-env' in capsys.readouterr().out
+
+    def test_no_warning_and_the_active_env_recorded_when_none_is_declared(self, mocker, tmp_path, monkeypatch,
+                                                                         capsys):
+        """-q is optional now: the active environment is what runs, so it
+        is what there is to know."""
+        monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
+        pipeline = _make_pipeline(mocker, tmp_path, qiime2=None)
+
+        pipeline.checks()
+
+        assert 'Warning' not in capsys.readouterr().out
+        assert pipeline.active_env == 'rachis-qiime2-2026.7'
 
     def test_no_warning_when_declared_env_matches_the_active_one(self, mocker, tmp_path, monkeypatch, capsys):
         monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
@@ -290,7 +461,7 @@ class TestPipelineChecks:
         beta-group-significance-Host_Plant-*.qzv, overwriting each other."""
         monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
         pipeline = _make_pipeline(mocker, tmp_path)
-        Path(pipeline.metadata_file).write_text('sample-id\tHost Plant\tHost_Plant\nsample\tA\tB\n')
+        Path(pipeline.settings.metadata_file).write_text('sample-id\tHost Plant\tHost_Plant\nsample\tA\tB\n')
 
         with pytest.raises(ValueError, match='"Host Plant" / "Host_Plant"'):
             pipeline.checks()
@@ -307,7 +478,7 @@ class TestPipelineChecks:
         with pytest.raises(ValueError, match='run1'):
             pipeline.checks()
 
-        pipeline.reverse_complement = True
+        pipeline.settings = dataclasses.replace(pipeline.settings, reverse_complement=True)
         pipeline.checks()  # -rc flattens every file into rc_reads/ first
 
     def test_sample_missing_from_metadata_rejected_up_front(self, mocker, tmp_path, monkeypatch):
@@ -333,14 +504,14 @@ class TestAdvancedStatsAreBestEffort:
         import subprocess
         monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
         pipeline = _make_pipeline(mocker, tmp_path)
-        pipeline.output_folder.mkdir(parents=True)
-        core = pipeline.output_folder / 'core-metrics-results'
+        pipeline.settings.output_folder.mkdir(parents=True)
+        core = pipeline.settings.output_folder / 'core-metrics-results'
         core.mkdir()
         (core / 'bray_curtis_distance_matrix.qza').write_bytes(b'')
-        Path(pipeline.metadata_file).write_text(
+        Path(pipeline.settings.metadata_file).write_text(
             'sample-id\tsite\ns1\tA\ns2\tA\ns3\tB\ns4\tB\n')
         pipeline.sample_dict = {f's{i}': [] for i in range(1, 5)}
-        pipeline.steps = resume.StepRunner(pipeline.output_folder, 'test', environment='env')
+        pipeline.steps = resume.StepRunner(pipeline.settings.output_folder, 'test', environment='env')
         for upstream in ('core_diversity', 'metadata', 'export_frequencies', 'dada2', 'taxonomy', 'taxonomy_biom'):
             pipeline.steps.add_input(upstream, 'token')
         wrapper = mocker.patch('qiime2_its.cli.pipeline.qiime_wrapper')
@@ -350,6 +521,103 @@ class TestAdvancedStatsAreBestEffort:
 
         assert 'Skipping bray_curtis group significance for "site"' in capsys.readouterr().out
         wrapper.taxa_collapse.assert_called_once()  # carried on past the failure
+
+
+class TestAdvancedStatsFeedTheReportTables:
+    """`qiime tools export` is faked to write, where the pipeline asks it
+    to, the file each kind of artifact exports to; the tables are then
+    computed for real. What's tested is that the pipeline puts every
+    export where report_tables.py looks for it: with QIIME2 mocked away
+    everywhere else, renaming a folder on one side only would pass every
+    other unit test and leave the report without its statistics."""
+
+    EXPORTED_AS = {
+        '_vector.qza': ('alpha-diversity.tsv', '\tvalue\ns1\t1.0\ns2\t2.0\ns3\t3.0\ns4\t4.0\n'),
+        '_distance_matrix.qza': ('distance-matrix.tsv', '\ts1\ts2\ts3\ts4\ns1\t0\t1\t2\t2\ns2\t1\t0\t2\t2\n'
+                                                        's3\t2\t2\t0\t1\ns4\t2\t2\t1\t0\n'),
+        '_pcoa_results.qza': ('ordination.txt', 'Eigvals\t0\n'),
+        'predictions.qza': ('predictions.tsv', 'SampleID\tprediction\ns1\tA\ns3\tA\n'),
+        'test_targets.qza': ('true_targets.tsv', 'sample-id\tsite\ns1\tA\ns3\tB\n'),
+    }
+
+    @pytest.fixture
+    def pipeline(self, mocker, tmp_path, monkeypatch):
+        monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
+        pipeline = _make_pipeline(mocker, tmp_path)
+        out = pipeline.settings.output_folder
+        core = out / 'core-metrics-results'
+        core.mkdir(parents=True)
+        for metric in report_tables.ALPHA_METRICS:
+            (core / f'{metric}_vector.qza').write_bytes(b'')
+        for metric in report_tables.BETA_METRICS:
+            (core / f'{metric}_distance_matrix.qza').write_bytes(b'')
+            (core / f'{metric}_pcoa_results.qza').write_bytes(b'')
+        Path(pipeline.settings.metadata_file).write_text('sample-id\tsite\ns1\tA\ns2\tA\ns3\tB\ns4\tB\n')
+        pipeline.sample_dict = {f's{i}': [] for i in range(1, 5)}
+        pipeline.steps = resume.StepRunner(out, 'test', environment='env')
+        for upstream in ('core_diversity', 'metadata', 'export_frequencies', 'dada2', 'taxonomy', 'taxonomy_biom'):
+            pipeline.steps.add_input(upstream, 'token')
+
+        def export(qza, folder):
+            name, content = next(exported for suffix, exported in self.EXPORTED_AS.items()
+                                 if str(qza).endswith(suffix))
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            (Path(folder) / name).write_text(content)
+        pipeline.wrapper = mocker.patch('qiime2_its.cli.pipeline.qiime_wrapper')
+        pipeline.wrapper.export.side_effect = export
+        return pipeline
+
+    def test_every_table_gets_its_rows(self, pipeline):
+        out = pipeline.settings.output_folder
+        pipeline._run_advanced_stats('table.qza', 'taxonomy.qza')
+
+        assert set(report_tables.read_alpha_diversity(out)) == set(report_tables.ALPHA_METRICS)
+        assert ([(test['metric'], test['column']) for test in report_tables.read_alpha_group_significance(out)]
+                == [(metric, 'site') for metric in report_tables.ALPHA_METRICS])
+        assert ([(test['column'], test['metric']) for test in report_tables.read_beta_group_significance(out)]
+                == [('site', metric) for metric in report_tables.BETA_METRICS])
+        assert report_tables.read_classifier_accuracy(out) == [
+            {'column': 'site', 'overall_accuracy': 0.5, 'baseline_accuracy': 0.5, 'accuracy_ratio': 1.0}]
+
+    def test_qiime2_refusing_the_alpha_visualization_does_not_end_the_run(self, pipeline, capsys):
+        """The up-front check counts every sample with reads; QIIME2 only
+        those at or above the sampling depth, and refuses the whole
+        metadata file when no column is left to compare among them. The
+        report's own table is computed regardless (here: with its rows)."""
+        pipeline.wrapper.alpha_group_significance.side_effect = subprocess.CalledProcessError(1, 'qiime')
+
+        pipeline._run_advanced_stats('table.qza', 'taxonomy.qza')
+
+        assert 'Skipping shannon group significance' in capsys.readouterr().out
+        out = pipeline.settings.output_folder
+        assert len(report_tables.read_alpha_group_significance(out)) == len(report_tables.ALPHA_METRICS)
+        assert report_tables.read_beta_group_significance(out) != []
+
+    def test_a_classifier_that_fails_to_train_is_skipped_not_exported(self, pipeline, capsys):
+        pipeline.wrapper.classify_samples.side_effect = subprocess.CalledProcessError(1, 'qiime')
+        pipeline._run_advanced_stats('table.qza', 'taxonomy.qza')
+
+        assert 'Skipping classifier for "site"' in capsys.readouterr().out
+        exported = [str(call.args[0]) for call in pipeline.wrapper.export.call_args_list]
+        assert not any('predictions' in qza or 'test_targets' in qza for qza in exported)
+        assert report_tables.read_classifier_accuracy(pipeline.settings.output_folder) == []
+
+    def test_a_classifier_whose_results_cannot_be_exported_is_skipped_too(self, pipeline, capsys):
+        """Still best-effort: nothing about one column's classifier may
+        end a run that has everything else."""
+        real_export = pipeline.wrapper.export.side_effect
+
+        def export(qza, folder):
+            if str(qza).endswith('predictions.qza'):
+                raise subprocess.CalledProcessError(1, 'qiime')
+            real_export(qza, folder)
+        pipeline.wrapper.export.side_effect = export
+
+        pipeline._run_advanced_stats('table.qza', 'taxonomy.qza')
+
+        assert 'Skipping classifier for "site"' in capsys.readouterr().out
+        assert report_tables.read_classifier_accuracy(pipeline.settings.output_folder) == []
+        assert report_tables.read_beta_group_significance(pipeline.settings.output_folder) != []
 
 
 class TestThreadsAreHonored:
@@ -372,9 +640,10 @@ class TestThreadsAreHonored:
         mocker.patch('qiime2_its.cli.pipeline.env_checks.clamp_cpu', return_value=2)
         wrapper = mocker.patch('qiime2_its.cli.pipeline.qiime_wrapper')
         mocker.patch('qiime2_its.cli.pipeline.biom_utils')
+        mocker.patch('qiime2_its.cli.pipeline.report_tables.write_rarefaction_table')
         mocker.patch.object(Pipeline, '_write_run_metadata')
 
-        Pipeline(args)
+        Pipeline(Settings.from_args(args)).run()
 
         assert wrapper.phylogeny.call_args.kwargs['n_threads'] == 2
         assert wrapper.classify.call_args.kwargs['n_jobs'] == 2
@@ -407,10 +676,12 @@ class TestResume:
     tested is the dependencies the pipeline declares between its steps."""
 
     ALL_CORE = {'import', 'demux_summary', 'dada2', 'export_biom', 'table_summary', 'seq_summary', 'phylogeny',
-                'core_diversity', 'rarefaction', 'taxonomy', 'taxonomy_biom', 'barplot', 'export_frequencies',
-                'export_dada2_stats'}
-    ADVANCED = {'alpha_group_significance', 'beta_group_significance', 'export_ordinations', 'taxa_collapse',
-                'sample_classifiers'}
+                'core_diversity', 'rarefaction', 'taxonomy', 'taxonomy_biom', 'barplot', 'rarefaction_table',
+                'export_frequencies', 'export_dada2_stats'}
+    # Everything computed from the core-metrics results...
+    FROM_DIVERSITY = {'alpha_group_significance', 'export_alpha_vectors', 'alpha_tables',
+                      'beta_group_significance', 'export_ordinations', 'beta_table'}
+    ADVANCED = FROM_DIVERSITY | {'taxa_collapse', 'sample_classifiers', 'classifier_table'}
 
     @pytest.fixture
     def run(self, mocker, tmp_path, monkeypatch):
@@ -427,6 +698,10 @@ class TestResume:
         wrapper.qiime_info.return_value = 'System versions\nq2cli version: 2026.7.0\n'
         mocker.patch('qiime2_its.cli.pipeline.biom_utils')
         mocker.patch('qiime2_its.cli.pipeline.size_filter.bbduk_version', return_value=None)
+        # They read the exports QIIME2 would have written; tested in test_report_tables.py.
+        for writer in ('write_rarefaction_table', 'write_alpha_tables', 'write_beta_table',
+                       'write_classifier_table'):
+            mocker.patch(f'qiime2_its.cli.pipeline.report_tables.{writer}')
 
         real_step = resume.StepRunner.step
 
@@ -449,11 +724,29 @@ class TestResume:
                 ['-q', 'rachis-qiime2-2026.7', '-i', str(in_folder), '-o', str(tmp_path / 'out'),
                  '-m', str(tmp_path / 'meta.tsv'), '-c', str(tmp_path / 'clf.qza'), '-se', '--skip-report',
                  *extra])
-            pipeline = Pipeline(args)
+            pipeline = Pipeline(Settings.from_args(args))
+            pipeline.run()
             return {entry['step'] for entry in pipeline.steps.summary() if entry['status'] == resume.EXECUTED}
         run.tmp_path = tmp_path
         run.wrapper = wrapper
         return run
+
+    def test_a_qiime2_without_the_seed_options_is_refused_before_any_work(self, run):
+        """An older QIIME2 would only say so at core diversity, after
+        DADA2 -- and never for the sample classifiers, which are
+        best-effort: every one of them would just be "skipped"."""
+        run.wrapper.has_option.side_effect = lambda action, option: option != '--p-random-seed'
+        with pytest.raises(ValueError, match=r'too old for --seed.*core-metrics-phylogenetic.*--p-random-seed'):
+            run()
+        run.wrapper.import_fastq_se.assert_not_called()
+
+    def test_the_seed_options_are_only_looked_up_for_a_new_output_folder(self, run):
+        """Two `qiime ... --help` calls: nothing next to a first run, most
+        of the time taken by a resumed one that has nothing left to do."""
+        run()
+        assert run.wrapper.has_option.call_count == 2
+        run()
+        assert run.wrapper.has_option.call_count == 2
 
     def test_first_run_runs_every_step_and_an_identical_second_run_none(self, run):
         assert run() == self.ALL_CORE | self.ADVANCED
@@ -465,12 +758,26 @@ class TestResume:
 
     def test_sampling_depth_redoes_only_the_diversity_steps(self, run):
         run()
-        assert run('--sampling-depth', '50') == {'core_diversity', 'alpha_group_significance',
-                                                 'beta_group_significance', 'export_ordinations'}
+        assert run('--sampling-depth', '50') == {'core_diversity'} | self.FROM_DIVERSITY
 
-    def test_rarefaction_depth_redoes_only_the_rarefaction_plot(self, run):
+    def test_rarefaction_depth_redoes_only_the_rarefaction_plot_and_curve(self, run):
         run()
-        assert run('--max-rarefaction-depth', '500') == {'rarefaction'}
+        assert run('--max-rarefaction-depth', '500') == {'rarefaction', 'rarefaction_table'}
+
+    def test_another_seed_redoes_what_is_random_and_what_follows_from_it(self, run):
+        """The rarefaction behind the diversity metrics, the sample
+        classifiers, PERMANOVA's permutations -- not DADA2, the phylogeny
+        or the taxonomy, which have nothing random to seed."""
+        run()
+        assert run('--seed', '7') == ({'core_diversity', 'sample_classifiers', 'classifier_table'}
+                                      | self.FROM_DIVERSITY)
+
+    def test_the_seed_reaches_every_random_step(self, run):
+        run('--seed', '7')
+        assert run.wrapper.core_diversity.call_args.kwargs['random_seed'] == 7
+        assert run.wrapper.classify_samples.call_args.kwargs['random_state'] == 7
+        from qiime2_its.cli import pipeline as pipeline_module
+        assert pipeline_module.report_tables.write_beta_table.call_args.args[3] == 7
 
     def test_a_dada2_setting_keeps_the_import_and_redoes_the_rest(self, run):
         run()
@@ -479,14 +786,15 @@ class TestResume:
     def test_an_edited_metadata_file_keeps_denoising_phylogeny_and_taxonomy(self, run):
         run()
         (run.tmp_path / 'meta.tsv').write_text('sample-id\tsite\ns1\tA\ns2\tB\ns3\tA\ns4\tB\n')
-        assert run() == {'table_summary', 'core_diversity', 'rarefaction', 'barplot', 'export_frequencies',
-                         'alpha_group_significance', 'beta_group_significance', 'export_ordinations',
-                         'sample_classifiers'}
+        assert run() == ({'table_summary', 'core_diversity', 'rarefaction', 'barplot', 'export_frequencies',
+                          'sample_classifiers', 'classifier_table'} | self.FROM_DIVERSITY)
 
     def test_another_classifier_redoes_only_what_uses_the_taxonomy(self, run):
         run()
         (run.tmp_path / 'clf.qza').write_bytes(b'another classifier')
-        assert run() == {'taxonomy', 'taxonomy_biom', 'barplot', 'taxa_collapse'}
+        # (rarefaction_table: its feature counts come from the same TSV
+        # export the taxonomy is merged into.)
+        assert run() == {'taxonomy', 'taxonomy_biom', 'barplot', 'taxa_collapse', 'rarefaction_table'}
 
     def test_a_changed_fastq_file_redoes_everything(self, run):
         run()
@@ -532,8 +840,7 @@ class TestResume:
         # Not computed from the diversity results: still valid, kept.
         assert (out / 'sample-classifier-site').exists()
         assert (out / 'table-genus.qza').exists()
-        assert run('--sampling-depth', '50') == {'alpha_group_significance', 'beta_group_significance',
-                                                 'export_ordinations'}
+        assert run('--sampling-depth', '50') == self.FROM_DIVERSITY
 
     def test_switching_off_its_extraction_removes_its_intermediates(self, run, mocker):
         mocker.patch('qiime2_its.cli.pipeline.itsxpress_wrapper.trim_single')
@@ -564,16 +871,17 @@ class TestResume:
             ['-q', 'rachis-qiime2-2026.7', '-i', str(run.tmp_path / 'in'), '-o', str(run.tmp_path / 'out'),
              '-m', str(run.tmp_path / 'meta.tsv'), '-c', str(run.tmp_path / 'clf.qza'), '-se'])
         for _ in range(2):
-            pipeline = Pipeline(args)
+            pipeline = Pipeline(Settings.from_args(args))
+            pipeline.run()
             assert [e['status'] for e in pipeline.steps.summary() if e['step'] == 'report'] == ['run']
         assert build_report.call_count == 2
 
     def test_skip_report_keeps_an_earlier_report_only_while_nothing_changed(self, run, mocker):
         mocker.patch('qiime2_its.cli.pipeline.report.build_report')
         out = run.tmp_path / 'out'
-        Pipeline(build_parser().parse_args(
+        Pipeline(Settings.from_args(build_parser().parse_args(
             ['-q', 'rachis-qiime2-2026.7', '-i', str(run.tmp_path / 'in'), '-o', str(out),
-             '-m', str(run.tmp_path / 'meta.tsv'), '-c', str(run.tmp_path / 'clf.qza'), '-se']))
+             '-m', str(run.tmp_path / 'meta.tsv'), '-c', str(run.tmp_path / 'clf.qza'), '-se']))).run()
         assert (out / 'report.pdf').exists()
         run()  # the fixture passes --skip-report
         assert (out / 'report.pdf').exists()

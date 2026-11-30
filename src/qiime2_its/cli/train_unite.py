@@ -56,11 +56,11 @@ def fix_fasta(input_fasta, output_fasta):
             out_f.write(f'{line}\n')
 
 
-def run(url, output_folder, qiime2_env):
+def run(url, output_folder, qiime2_env=None):
     output_folder = Path(output_folder)
     output_folder.mkdir(parents=True, exist_ok=True)
     active_env = env_checks.check_qiime2_env_active()
-    if qiime2_env != active_env:
+    if qiime2_env and qiime2_env != active_env:
         print(f'Warning: -q/--qiime2 was "{qiime2_env}" but the active conda environment is '
               f'"{active_env}" -- continuing with the active environment.')
 
@@ -103,8 +103,10 @@ def build_parser():
                               'taxonomy), or the path to an already-downloaded copy. Mandatory.')
     parser.add_argument('-o', '--output_folder', metavar='/unite_folder/', required=True, type=str,
                          help='Output folder for the classifier. Mandatory.')
-    parser.add_argument('-q', '--qiime2', metavar='rachis-qiime2-2026.7', required=True, type=str,
-                         help='Name of your QIIME2 conda environment. Mandatory.')
+    parser.add_argument('-q', '--qiime2', metavar='rachis-qiime2-2026.7', default=None, type=str,
+                         help='No longer needed: the classifier is trained in whichever QIIME2 conda '
+                              'environment is active. Still accepted so that existing commands keep working; '
+                              'a name other than the active environment only prints a warning.')
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     return parser
 

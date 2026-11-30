@@ -26,6 +26,17 @@ stops at whatever rank it's actually confident about instead of guessing a speci
 Check that your classifier (UNITE is the broadest, most general-purpose option) actually covers the
 taxa you expect.
 
+**A step failed and the error has scrolled away (or the run died overnight).**
+Every step's complete output is in `<output>/logs/<step>.log`, error included; the last line
+`qiime2-its` prints names the one that failed. Fix the cause and run the same command again: it
+[resumes](Pipeline-Usage#resuming-a-run) at that step.
+
+**The p-value in the report differs slightly from the one in `beta-group-significance-*.qzv`.**
+Both are the same PERMANOVA (the pseudo-F is identical), with a p-value estimated from 999 random
+permutations. The report draws them with `--seed` and repeats itself; QIIME2 draws its own unseeded,
+and gives a slightly different value every time it runs. See
+[where the report's numbers come from](Advanced-Stats-and-Report#where-the-reports-numbers-come-from).
+
 **"You must activate your QIIME2 conda environment to run this script."**
 `qiime2-its` and every classifier-training script (`qiime2-its-train-unite`/`-ncbi`/`-fasta` -- all
 of them actually call into QIIME2) check `$CONDA_DEFAULT_ENV` for something containing `qiime2`

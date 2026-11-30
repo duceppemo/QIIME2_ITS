@@ -4,8 +4,10 @@ diversity (boxplots + group-significance p-values), beta diversity (PCoA +
 PERMANOVA), a genus-level composition chart, the rarefaction curve, and a
 sample-classifier accuracy summary if any column was successfully modeled.
 
-Pure PDF assembly -- all the parsing this depends on lives in report_data.py
-so it can be unit-tested without matplotlib/fpdf2 involved.
+Pure PDF assembly -- all the parsing this depends on lives in report_data.py,
+and the test results and curves it shows are read from the tables
+report_tables.py wrote, so that both can be unit-tested without
+matplotlib/fpdf2 involved. Nothing here opens a QIIME2 visualization (.qzv).
 """
 import importlib.resources
 import io
@@ -22,7 +24,7 @@ from fpdf import FPDF  # noqa: E402
 from scipy.cluster.hierarchy import dendrogram, linkage  # noqa: E402
 from scipy.spatial.distance import squareform  # noqa: E402
 
-from qiime2_its import metadata_utils, report_data, timing  # noqa: E402
+from qiime2_its import metadata_utils, report_data, report_tables, timing  # noqa: E402
 
 # CARTOColors "Safe" qualitative scheme (https://github.com/CartoDB/CartoColor,
 # tagged "colorblind" in its own source), derived from Paul Tol's colorblind-
@@ -257,36 +259,10 @@ _DADA2_COLUMN_LABELS = {
     'percentage of input non-chimeric': '% non-chimeric',
 }
 
-# Matches the beta-group-significance-{column}-{metric}.qzv naming pipeline.py builds
-# (cli/pipeline.py's `_run_advanced_stats`). Listed explicitly rather than rsplit() on
-# '-' because metadata column names can themselves contain hyphens (e.g. "host-plant").
-_BETA_DISTANCE_METRICS = ('bray_curtis', 'unweighted_unifrac')
-
 _METRIC_DISPLAY_NAMES = {
     'bray_curtis': 'Bray-Curtis',
     'unweighted_unifrac': 'Unweighted UniFrac',
 }
-
-
-def _real_column_names(metadata_file):
-    """{sanitized file-name component: real column name}. The pipeline
-    names beta-group-significance-<column>-<metric>.qzv and
-    sample-classifier-<column>/ after metadata_utils.
-    safe_filename_component(column), so a column like "Host Plant" comes
-    back from those paths as "Host_Plant" -- which matches nothing in the
-    metadata: every sample then lost its group on that column's PCoA/
-    dendrogram pages, and the tables showed the mangled name."""
-    return {metadata_utils.safe_filename_component(column): column
-            for column in metadata_utils.parse_metadata_columns(metadata_file)}
-
-
-def _split_beta_stem(stem):
-    stem = stem.removeprefix('beta-group-significance-')
-    for metric in _BETA_DISTANCE_METRICS:
-        suffix = f'-{metric}'
-        if stem.endswith(suffix):
-            return stem[:-len(suffix)], metric
-    return stem, ''
 
 
 _SIGNIFICANCE_THRESHOLD = 0.05
@@ -300,14 +276,23 @@ def _significant_columns(pvalues_by_column):
                   if any(p is not None and p < _SIGNIFICANCE_THRESHOLD for p in pvalues))
 
 
-def _significance_note(column, significant_columns):
+def _significance_note(column, significant_columns, pvalues=None):
     """One extra sentence on why this particular column's figure appears --
     once more than one column can drive a figure, an undifferentiated run of
     same-shaped pages reads as a dump rather than a report; this makes each
-    page's reason for being there explicit."""
+    page's reason for being there explicit.
+
+    `pvalues`: the column's p-values in the table above, if the caller has
+    them ([] or all None: no test gave an answer for it -- undefined for
+    these samples, or every value identical). "Did not reach significance"
+    would then describe a result that doesn't exist.
+    """
     if column in significant_columns:
         return (f' Shown here because {column} came back statistically significant '
                 f'(p < {_SIGNIFICANCE_THRESHOLD}) above.')
+    if pvalues is not None and all(p is None for p in pvalues):
+        return (' Shown here as the report\'s default grouping column; no test above gave a result for it '
+                '(none was possible on these samples).')
     return (f' Shown here as the report\'s default grouping column, though it did not reach '
             f'statistical significance for this comparison.')
 
@@ -364,7 +349,7 @@ _INTRO_GENUS = (
     'genus; "Other" covers genera outside the most abundant ones shown individually.'
 )
 _INTRO_RAREFACTION = (
-    'Number of observed features (ASVs) as a function of sequencing depth, per sample. A curve that '
+    'Number of observed features (ASVs) expected at each sequencing depth, per sample. A curve that '
     'plateaus indicates sequencing depth was sufficient to capture most of that sample\'s diversity; '
     'one still rising steeply at the sampling depth used suggests deeper sequencing would likely '
     'reveal more.'
@@ -443,6 +428,12 @@ def _sample_file_rows(run_metadata):
     return rows
 
 
+def _three_decimals(value):
+    """A statistic for a table cell; blank where it doesn't exist (a test
+    with no answer -- see stats.kruskal_wallis())."""
+    return f'{value:.3f}' if value is not None else ''
+
+
 def _plugin_rows(run_metadata):
     return [[name, version] for name, version in sorted(run_metadata.get('qiime2_plugins', {}).items())]
 
@@ -493,7 +484,7 @@ def _alpha_boxplot_figure(alpha_results, report_column, group_color=None):
                 patch.set_facecolor(group_color.get(labels[i], _COLORBLIND_PALETTE[i % len(_COLORBLIND_PALETTE)]))
                 patch.set_alpha(0.75)
         # Samples whose value is undefined for this metric (see
-        # parse_alpha_group_significance) aren't in `groups` -- say so, since
+        # report_tables.alpha_groups()) aren't in `groups` -- say so, since
         # a box drawn from fewer samples than its group has (or no box at
         # all) otherwise looks like every sample is accounted for.
         n_undefined = column_stats.get('n_undefined', 0)
@@ -795,14 +786,22 @@ def _confidence_histogram_figure(confidences):
 def build_report(output_folder, metadata_file, report_column=None):
     """Build `<output_folder>/report.pdf`. Returns its path.
 
-    Discovers what to include by scanning `output_folder` for the artifacts
-    the pipeline may have produced (alpha-group-significance-*.qzv,
-    beta-group-significance-*.qzv, etc.) rather than requiring an explicit
-    list, so it degrades gracefully if `--skip-advanced-stats` was used.
+    Discovers what to include by scanning `output_folder` for what the
+    pipeline may have produced (the report_tables/ files, the plain-text
+    exports) rather than requiring an explicit list, so it degrades
+    gracefully if `--skip-advanced-stats` was used.
     """
     output_folder = Path(output_folder)
     metadata_file = Path(metadata_file)
     metadata_table = metadata_utils.read_metadata_table(metadata_file)
+
+    if (output_folder / 'alpha-rarefaction.qzv').exists() and not (output_folder / report_tables.FOLDER).is_dir():
+        # Not silently: these pages used to be read out of QIIME2's
+        # visualizations, so such a folder used to give a complete report.
+        print(f'Warning: {output_folder} has no {report_tables.FOLDER}/ folder -- it was written by an older '
+              f'qiime2-its, or by a run that stopped early. The diversity statistics, rarefaction curve and '
+              f'sample-classifier pages are left out of this report; run qiime2-its into that folder again to '
+              f'get them.')
 
     sample_freq_path = output_folder / 'sample_frequencies' / 'metadata.tsv'
     sample_frequencies = (report_data.parse_sample_frequencies(sample_freq_path)
@@ -826,14 +825,12 @@ def build_report(output_folder, metadata_file, report_column=None):
         # significance", which is wrong: no significance test was ever run
         # for a column eligibility itself excludes from testing.
         print(f'Warning: --report-metadata-column "{report_column}" is not an eligible categorical column '
-              f'(>=2 distinct values, >=2 samples each) in {metadata_file} -- falling back to auto-selecting '
-              f'an eligible column instead.')
+              f'(>=2 distinct values, >=2 samples in at least two of them) in {metadata_file} -- falling back '
+              f'to auto-selecting an eligible column instead.')
         report_column = None
 
     if report_column is None:
         report_column = eligible_columns[0] if eligible_columns else None
-
-    real_column = _real_column_names(metadata_file)
 
     pdf = _ReportPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
@@ -886,49 +883,48 @@ def build_report(output_folder, metadata_file, report_column=None):
             pdf.add_figure_page('Sequence length distribution', seq_length_fig, intro=_INTRO_SEQ_LENGTH)
 
     # 3. Alpha diversity: group-significance p-values + boxplots
-    alpha_results = {}
-    for qzv_path in sorted(output_folder.glob('alpha-group-significance-*.qzv')):
-        metric = qzv_path.stem.removeprefix('alpha-group-significance-')
-        alpha_results[metric] = report_data.parse_alpha_group_significance(qzv_path)
-
-    if alpha_results:
-        rows = []
+    alpha_tests = report_tables.read_alpha_group_significance(output_folder)
+    if alpha_tests:
         alpha_pvalues_by_column = {}
-        for metric, by_column in alpha_results.items():
-            for column, stats in by_column.items():
-                rows.append([metric, column, f'{stats["h_statistic"]:.3f}', f'{stats["p_value"]:.3f}'])
-                alpha_pvalues_by_column.setdefault(column, []).append(stats.get('p_value'))
+        for test in alpha_tests:
+            alpha_pvalues_by_column.setdefault(test['column'], []).append(test['p_value'])
         pdf.add_table_page('Alpha diversity group significance (Kruskal-Wallis)',
-                            ['metric', 'metadata column', 'H', 'p-value'], rows, intro=_INTRO_ALPHA_TABLE)
+                            ['metric', 'metadata column', 'H', 'p-value'],
+                            [[test['metric'], test['column'], _three_decimals(test['h_statistic']),
+                              _three_decimals(test['p_value'])] for test in alpha_tests],
+                            intro=_INTRO_ALPHA_TABLE)
 
         # One boxplot page per metadata column that's either the report's
         # default grouping column or came back significant above -- not
         # every eligible column, which would bury the columns that actually
         # show something behind however many don't.
+        alpha_values = report_tables.read_alpha_diversity(output_folder)
         alpha_significant = _significant_columns(alpha_pvalues_by_column)
         alpha_columns = sorted(set(alpha_significant) | ({report_column} if report_column else set()))
         for column in alpha_columns:
-            if any(column in by_column for by_column in alpha_results.values()):
+            if column in alpha_pvalues_by_column:
+                alpha_results = {}
+                for metric, values in alpha_values.items():
+                    groups, n_undefined = report_tables.alpha_groups(values, metadata_table, column)
+                    alpha_results[metric] = {column: {'groups': groups, 'n_undefined': n_undefined}}
                 alpha_fig = _alpha_boxplot_figure(alpha_results, column,
                                                    group_color=_group_color_map(metadata_table, column))
-                intro = _INTRO_ALPHA_BOXPLOT + _significance_note(column, alpha_significant)
+                intro = _INTRO_ALPHA_BOXPLOT + _significance_note(column, alpha_significant,
+                                                                  alpha_pvalues_by_column[column])
                 pdf.add_figure_page(f'Alpha diversity by {column}', alpha_fig, width=_fit_width_mm(alpha_fig),
                                      intro=intro)
 
     # 4. Beta diversity: PCoA + PERMANOVA
-    beta_rows = []
+    beta_tests = report_tables.read_beta_group_significance(output_folder)
     beta_pvalues_by_column = {}
-    for qzv_path in sorted(output_folder.glob('beta-group-significance-*.qzv')):
-        stats = report_data.parse_beta_group_significance(qzv_path)
-        column, metric = _split_beta_stem(qzv_path.stem)
-        column = real_column.get(column, column)
-        beta_rows.append([column, metric, stats.get('test_statistic_name'),
-                           f'{stats["test_statistic"]:.3f}' if stats.get('test_statistic') is not None else '',
-                           f'{stats["p_value"]:.3f}' if stats.get('p_value') is not None else ''])
-        beta_pvalues_by_column.setdefault(column, []).append(stats.get('p_value'))
-    if beta_rows:
+    for test in beta_tests:
+        beta_pvalues_by_column.setdefault(test['column'], []).append(test['p_value'])
+    if beta_tests:
         pdf.add_table_page('Beta diversity group significance (PERMANOVA)',
-                            ['metadata column', 'distance metric', 'statistic', 'value', 'p-value'], beta_rows,
+                            ['metadata column', 'distance metric', 'statistic', 'value', 'p-value'],
+                            [[test['column'], test['metric'], test['test_statistic_name'],
+                              _three_decimals(test['test_statistic']), _three_decimals(test['p_value'])]
+                             for test in beta_tests],
                             intro=_INTRO_BETA_TABLE)
 
     # One sub-section per metadata column that's either the report's default
@@ -947,14 +943,14 @@ def build_report(output_folder, metadata_file, report_column=None):
         # samples/groups it happens to see.
         group_color = _group_color_map(metadata_table, column)
         group_marker = _group_marker_map(metadata_table, column)
-        note = _significance_note(column, beta_significant)
+        note = _significance_note(column, beta_significant, beta_pvalues_by_column.get(column, []))
         # Only worth telling the reader about when it actually kicks in --
         # with few enough groups that every one gets its own palette color,
         # every marker is a plain circle and the sentence would just be
         # confusing noise.
         marker_note = (' Marker shape also distinguishes groups that share a color (this column has '
                         'more groups than the palette has colors).' if len(set(group_marker.values())) > 1 else '')
-        for metric in ('bray_curtis', 'unweighted_unifrac'):
+        for metric in report_tables.BETA_METRICS:
             metric_display = _METRIC_DISPLAY_NAMES.get(metric, metric)
             ordination_path = output_folder / 'core-metrics-results' / f'{metric}_pcoa_export' / 'ordination.txt'
             if ordination_path.exists():
@@ -991,24 +987,20 @@ def build_report(output_folder, metadata_file, report_column=None):
             pdf.add_figure_page('Classification confidence', confidence_fig, intro=_INTRO_CONFIDENCE)
 
     # 6. Rarefaction curve
-    rarefaction_qzv = output_folder / 'alpha-rarefaction.qzv'
-    if rarefaction_qzv.exists():
-        curves = report_data.parse_rarefaction_curve(rarefaction_qzv, 'observed_features')
+    curves = report_tables.read_rarefaction(output_folder)
+    if curves:
         rarefaction_fig = _rarefaction_figure(curves, 'observed_features')
         pdf.add_figure_page('Rarefaction curve', rarefaction_fig, width=_fit_width_mm(rarefaction_fig),
                              intro=_INTRO_RAREFACTION)
 
     # 7. Sample classifier accuracy, if any
     classifier_rows = []
-    for accuracy_qzv in sorted(output_folder.glob('sample-classifier-*/accuracy_results.qzv')):
-        column = accuracy_qzv.parent.name.removeprefix('sample-classifier-')
-        column = real_column.get(column, column)
-        accuracy = report_data.parse_classifier_accuracy(accuracy_qzv)
+    for accuracy in report_tables.read_classifier_accuracy(output_folder):
         for key, label in (('overall_accuracy', 'Overall accuracy'),
                             ('baseline_accuracy', 'Baseline accuracy'),
                             ('accuracy_ratio', 'Accuracy ratio')):
-            if key in accuracy:
-                classifier_rows.append([column, label, f'{accuracy[key]:.3f}'])
+            if accuracy[key] is not None:
+                classifier_rows.append([accuracy['column'], label, f'{accuracy[key]:.3f}'])
     if classifier_rows:
         pdf.add_table_page('Sample classifier results', ['metadata column', 'metric', 'value'],
                             classifier_rows, intro=_INTRO_CLASSIFIER)

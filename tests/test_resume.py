@@ -123,8 +123,10 @@ class TestInterruptedRuns:
         def fails():
             (tmp_path / 'first.txt').write_text('half written')
             raise RuntimeError('qiime failed')
-        with pytest.raises(RuntimeError):
+        with pytest.raises(resume.StepFailed) as failure:
             runner.step('first', 'First', fails, needs=['reads'], outputs=['first.txt'])
+        assert isinstance(failure.value.__cause__, RuntimeError)
+        assert failure.value.step == 'first'
 
         calls = []
         _two_steps(tmp_path, calls)
@@ -140,7 +142,7 @@ class TestInterruptedRuns:
         def fails():
             (tmp_path / 'first.txt').write_text('half written')
             raise RuntimeError('qiime failed')
-        with pytest.raises(RuntimeError):
+        with pytest.raises(resume.StepFailed):
             runner.step('first', 'First', fails, needs=['reads'], outputs=['first.txt'], params={'depth': 20})
 
         calls.clear()
@@ -161,6 +163,48 @@ class TestInterruptedRuns:
         calls.clear()
         _two_steps(tmp_path, calls)
         assert calls == ['second.txt']
+
+    def test_a_run_killed_while_old_outputs_are_being_deleted_does_not_keep_what_is_left(self, tmp_path, mocker):
+        """Regression test: the outputs were deleted first and the record
+        dropped afterwards. Ctrl-C half way through deleting a large folder
+        (--restart, or a changed setting) then left a record saying the
+        step was complete, and going back to the earlier settings kept a
+        folder with some of its samples missing."""
+        folder = tmp_path / 'exported'
+
+        def export(n_files):
+            def action():
+                folder.mkdir()
+                for i in range(n_files):
+                    (folder / f'sample{i}.fastq').write_text('x')
+            return action
+
+        def declare(action, depth):
+            runner = _runner(tmp_path)
+            return runner.step('export', 'Export', action, needs=['reads'], outputs=['exported'],
+                               params={'depth': depth})
+        declare(export(4), depth=10)
+
+        def interrupted_rmtree(path):
+            (path / 'sample0.fastq').unlink()
+            raise KeyboardInterrupt
+        mocker.patch.object(resume.shutil, 'rmtree', interrupted_rmtree)
+        with pytest.raises(KeyboardInterrupt):
+            declare(export(4), depth=20)
+        mocker.stopall()
+
+        assert sorted(f.name for f in folder.iterdir()) == ['sample1.fastq', 'sample2.fastq', 'sample3.fastq']
+        assert declare(export(4), depth=10) is True  # back to the first settings: not "already done"
+        assert len(list(folder.iterdir())) == 4
+
+    def test_an_interrupted_step_is_not_reported_as_a_failure(self, tmp_path):
+        """Ctrl-C is the user stopping the run, not the step failing."""
+        def interrupted():
+            raise KeyboardInterrupt
+        with pytest.raises(KeyboardInterrupt):
+            _runner(tmp_path).step('first', 'First', interrupted, needs=['reads'], outputs=[])
+        log = (tmp_path / resume.LOG_FOLDER / 'first.log').read_text()
+        assert '# INTERRUPTED after ' in log and 'FAILED' not in log
 
     def test_stale_output_is_deleted_before_the_step_runs(self, tmp_path):
         folder = tmp_path / 'exported'
@@ -363,3 +407,186 @@ class TestFileDigests:
         read = mocker.patch.object(resume, '_file_digest')
         _runner(tmp_path).file_digests([path])
         read.assert_not_called()
+
+
+class TestStepLogs:
+    def test_a_step_that_runs_leaves_a_log(self, tmp_path):
+        runner = _runner(tmp_path)
+        runner.step('first', 'First step', lambda: None, needs=['reads'], outputs=[])
+        log = (tmp_path / resume.LOG_FOLDER / 'first.log').read_text()
+        assert log.startswith('# First step ("first" step), started ')
+        assert 'with qiime2-its 1.2.3' in log
+        assert '# finished in ' in log
+
+    def test_a_failed_step_logs_its_error_and_says_where_the_log_is(self, tmp_path, capsys):
+        """QIIME2's own account of a failure is otherwise only ever on a
+        terminal -- gone, by the time someone looks at a run that died
+        overnight."""
+        def fails():
+            raise RuntimeError('Plugin error from dada2: no reads passed the filter')
+        with pytest.raises(resume.StepFailed) as failure:
+            _runner(tmp_path).step('dada2', 'Denoising', fails, needs=['reads'], outputs=[])
+        log_path = tmp_path / resume.LOG_FOLDER / 'dada2.log'
+        log = log_path.read_text()
+        assert '# FAILED after ' in log
+        assert 'RuntimeError: Plugin error from dada2: no reads passed the filter' in log
+        assert '# finished' not in log
+        assert failure.value.log_path == log_path
+        assert str(failure.value) == f'The "dada2" step failed. Its complete output is in {log_path}'
+
+    def test_a_kept_step_keeps_the_log_of_the_run_that_produced_it(self, tmp_path):
+        _two_steps(tmp_path, [])
+        log_path = tmp_path / resume.LOG_FOLDER / 'first.log'
+        # Marked: a log rewritten within the same second is otherwise
+        # identical to the one it replaced.
+        log_path.write_text(log_path.read_text() + 'from the run that produced first.txt\n')
+        calls = []
+        _two_steps(tmp_path, calls)
+        assert calls == []
+        assert log_path.read_text().endswith('from the run that produced first.txt\n')
+
+    def test_a_step_that_is_redone_gets_a_new_log(self, tmp_path):
+        _two_steps(tmp_path, [])
+        log_path = tmp_path / resume.LOG_FOLDER / 'first.log'
+        log_path.write_text('the log of the earlier run\n')
+        _two_steps(tmp_path, [], restart=True)
+        assert 'the log of the earlier run' not in log_path.read_text()
+
+    def test_the_log_of_a_removed_step_goes_with_its_outputs(self, tmp_path):
+        _two_steps(tmp_path, [])
+        runner = _runner(tmp_path)
+        runner.step('first', 'First', lambda: None, needs=['reads'], outputs=['first.txt'])
+        runner.remove_orphans()
+        assert (tmp_path / resume.LOG_FOLDER / 'first.log').exists()
+        assert not (tmp_path / resume.LOG_FOLDER / 'second.log').exists()
+
+    def test_the_log_of_a_step_that_only_ever_failed_goes_once_the_run_no_longer_has_that_step(self, tmp_path):
+        """It never completed, so there is no record to find it by."""
+        runner = _runner(tmp_path)
+        with pytest.raises(resume.StepFailed):
+            runner.step('extract_its', 'ITS', lambda: 1 / 0, needs=['reads'], outputs=[])
+        failed_log = tmp_path / resume.LOG_FOLDER / 'extract_its.log'
+        assert failed_log.exists()
+
+        runner = _runner(tmp_path)  # ITS extraction switched off
+        runner.step('first', 'First', lambda: None, needs=['reads'], outputs=[])
+        runner.remove_orphans(keep=('report',))
+        assert not failed_log.exists()
+        assert (tmp_path / resume.LOG_FOLDER / 'first.log').exists()
+
+    def test_the_log_of_a_skipped_step_goes_with_its_out_of_date_outputs(self, tmp_path):
+        def declare(depth, stats):
+            runner = _runner(tmp_path)
+            runner.step('diversity', 'Diversity', _writes(tmp_path, 'diversity.txt', []), needs=['reads'],
+                        outputs=['diversity.txt'], params={'depth': depth})
+            runner.step('stats', 'Stats', _writes(tmp_path, 'stats.txt', []), needs=['diversity'],
+                        outputs=['stats.txt'], enabled=stats)
+        declare(10, stats=True)
+        stats_log = tmp_path / resume.LOG_FOLDER / 'stats.log'
+        declare(10, stats=False)
+        assert stats_log.exists()  # still valid: kept, with its log
+        declare(20, stats=False)
+        assert not stats_log.exists() and not (tmp_path / 'stats.txt').exists()
+
+    def test_the_report_log_survives_the_tidying_that_runs_before_the_report_step(self, tmp_path):
+        """remove_orphans() is called before the report step is declared,
+        which is what `keep` is for: without it every run would delete the
+        log of the report it is about to rebuild -- or failed to."""
+        runner = _runner(tmp_path)
+        runner.step('first', 'First', lambda: None, needs=['reads'], outputs=[])
+        (tmp_path / resume.LOG_FOLDER / 'report.log').write_text('why the report failed last time\n')
+        runner.remove_orphans(keep=('report',))
+        assert (tmp_path / resume.LOG_FOLDER / 'report.log').exists()
+
+    def test_a_log_that_cannot_be_removed_does_not_fail_the_run(self, tmp_path, mocker):
+        runner = _runner(tmp_path)
+        runner.step('first', 'First', lambda: None, needs=['reads'], outputs=[])
+        (tmp_path / resume.LOG_FOLDER / 'gone_step.log').write_text('x')
+        mocker.patch('pathlib.Path.unlink', side_effect=PermissionError('read-only file system'))
+        runner.remove_orphans()  # does not raise
+
+
+class TestRecordsAreDroppedBeforeOutputs:
+    """Whatever deletes a step's outputs forgets the step first: a run
+    killed half way through the deletion must not leave a record that
+    still calls those outputs complete."""
+
+    @pytest.fixture
+    def interrupted_deletion(self, mocker):
+        def arm():
+            def half_delete(path):
+                (path / 'sample0.fastq').unlink()
+                raise KeyboardInterrupt
+            mocker.patch.object(resume.shutil, 'rmtree', half_delete)
+        return arm
+
+    @staticmethod
+    def _export(tmp_path, **step_options):
+        def action():
+            (tmp_path / 'exported').mkdir()
+            for i in range(3):
+                (tmp_path / 'exported' / f'sample{i}.fastq').write_text('x')
+        runner = _runner(tmp_path)
+        runner.step('diversity', 'Diversity', lambda: None, needs=['reads'], outputs=[],
+                    params={'depth': step_options.pop('depth', 10)})
+        return runner, lambda: runner.step('export', 'Export', action, needs=['diversity'], outputs=['exported'],
+                                           **step_options)
+
+    def _recorded(self, tmp_path):
+        return 'export' in json.loads((tmp_path / resume.STATE_FILE).read_text())['steps']
+
+    def test_a_skipped_step_whose_outputs_are_out_of_date(self, tmp_path, interrupted_deletion):
+        self._export(tmp_path)[1]()
+        interrupted_deletion()
+        with pytest.raises(KeyboardInterrupt):
+            self._export(tmp_path, depth=20, enabled=False)[1]()
+        assert (tmp_path / 'exported').exists() and not self._recorded(tmp_path)
+
+    def test_a_step_the_run_no_longer_has(self, tmp_path, interrupted_deletion):
+        self._export(tmp_path)[1]()
+        runner, _declare_export = self._export(tmp_path)
+        interrupted_deletion()
+        with pytest.raises(KeyboardInterrupt):
+            runner.remove_orphans()
+        assert (tmp_path / 'exported').exists() and not self._recorded(tmp_path)
+
+    def test_what_a_failed_attempt_left_behind_goes_too(self, tmp_path):
+        """Regression test: a step that failed half way has no record --
+        and a skipped step without a record was left alone, the table its
+        failed attempt had started included. The report then read it."""
+        def half_written():
+            (tmp_path / 'stats.txt').write_text('computed with another seed, then the step died')
+            raise RuntimeError('died')
+        runner = _runner(tmp_path)
+        with pytest.raises(resume.StepFailed):
+            runner.step('stats', 'Stats', half_written, needs=['reads'], outputs=['stats.txt'])
+        assert (tmp_path / 'stats.txt').exists()
+
+        _runner(tmp_path).step('stats', 'Stats', lambda: None, needs=['reads'], outputs=['stats.txt'],
+                               enabled=False)
+        assert not (tmp_path / 'stats.txt').exists()
+        # ...its log stays: it is the only account of that failure.
+        assert (tmp_path / resume.LOG_FOLDER / 'stats.log').exists()
+
+
+class TestOnlyItsOwnLogsAreTidied:
+    def test_a_file_of_the_users_in_the_logs_folder_is_left_alone(self, tmp_path):
+        """Regression test: every *.log there that wasn't a step of this
+        run was deleted -- `qiime2-its ... > out/logs/run.log 2>&1`
+        included, the very file the run was writing to."""
+        _two_steps(tmp_path, [])
+        logs = tmp_path / resume.LOG_FOLDER
+        (logs / 'run.log').write_text('Importing data into QIIME2...\n')
+        (logs / 'notes.log').write_text('# my own notes ("notes" step), kept by hand\n')
+        runner = _runner(tmp_path)
+        runner.step('first', 'First', lambda: None, needs=['reads'], outputs=['first.txt'])
+        runner.remove_orphans()
+        assert (logs / 'run.log').exists() and (logs / 'notes.log').exists()
+        assert not (logs / 'second.log').exists()  # a step log, of a step this run doesn't have
+
+    def test_a_failure_whose_log_could_not_be_written_does_not_point_at_one(self, tmp_path):
+        (tmp_path / resume.LOG_FOLDER).write_text('a file where the folder should be')
+        with pytest.raises(resume.StepFailed) as failure:
+            _runner(tmp_path).step('first', 'First', lambda: 1 / 0, needs=['reads'], outputs=[])
+        assert failure.value.log_path is None
+        assert str(failure.value) == 'The "first" step failed.'

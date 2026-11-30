@@ -12,7 +12,7 @@ taxonomy → barplot), `qiime2-its` also runs:
    whole metadata file rather than degrading per-column.
 2. **Beta diversity group significance** (`qiime diversity beta-group-significance`, PERMANOVA)
    against Bray-Curtis and unweighted UniFrac, for every "eligible" categorical metadata column: ≥2
-   distinct values, each held by ≥2 samples.
+   distinct values, at least two of them held by ≥2 samples each.
 3. **Genus-level composition**: `qiime taxa collapse` (capped to whatever taxonomic depth the
    classifier actually resolved for this dataset — a classifier commonly won't reach genus for
    reads unrelated to its training set, and requesting a deeper level than that fails outright) +
@@ -30,8 +30,8 @@ taxonomy → barplot), `qiime2-its` also runs:
    sample-classifier accuracy (if any column succeeded). Built with matplotlib +
    [fpdf2](https://pypi.org/project/fpdf2/) + [scipy](https://scipy.org/) — no LaTeX, no browser
    rendering, no heavy system dependencies. It discovers what to include by scanning the output
-   folder for whichever of the artifacts above were actually produced, so it degrades gracefully if
-   you pass `--skip-advanced-stats`.
+   folder for whichever of the tables and exports above were actually produced, so it degrades
+   gracefully if you pass `--skip-advanced-stats`.
 
    The alpha/beta figures aren't limited to one metadata column: every eligible column whose
    group-significance test comes back statistically significant (p < 0.05, for at least one metric)
@@ -40,6 +40,50 @@ taxonomy → barplot), `qiime2-its` also runs:
    diversity figures are grouped one sub-section per metadata column — both distance metrics' PCoA
    and dendrogram together — rather than interleaved, and each page's intro text says why that
    column is shown (significant vs. default).
+
+## Where the report's numbers come from
+
+Every test result and curve in the report is also a plain TSV file in `<output>/report_tables/`:
+
+| File | Content |
+|---|---|
+| `alpha_diversity.tsv` | Every sample's Faith's PD, observed features, Shannon and evenness. |
+| `alpha_group_significance.tsv` | Kruskal-Wallis H and p for each alpha metric and metadata column. |
+| `beta_group_significance.tsv` | PERMANOVA pseudo-F and p for each eligible column and distance metric. |
+| `rarefaction_observed_features.tsv` | Every sample's rarefaction curve. |
+| `sample_classifier_accuracy.tsv` | Overall and baseline accuracy of each sample classifier. |
+
+The pipeline computes them from the exported contents of QIIME2's *artifacts* (the alpha-diversity
+vectors, the distance matrices, the feature table, the classifiers' predictions) and the report
+only reads them. It does not look inside QIIME2's visualizations (`.qzv`): their internal layout is
+not a stable interface, and reading them is how an undefined evenness value once took the whole
+report down. The `.qzv` files in steps 1, 2 and 4 are still produced, for interactive use.
+
+The tests are the ones QIIME2 runs for those visualizations, and were checked against them on real
+data:
+
+- **Kruskal-Wallis**: identical H and p, except where a group has no value to compare. When *every*
+  sample of a group has an undefined value (see below), QIIME2 still counts that empty group as a
+  degree of freedom and reports a larger p (H = 0, p = 1 if a single group is left); the report
+  leaves the group out of a comparison it took no part in, and gives no row when a single group is
+  left. And when every sample has the same value, the test has no answer: blank cells in the report,
+  where QIIME2 fails to build that metric's visualization at all.
+- **PERMANOVA**: identical pseudo-F. The p-value is estimated from 999 random permutations, drawn
+  with [`--seed`](Pipeline-Usage#reproducibility---seed) here and unseeded by QIIME2 — so the report
+  repeats itself from run to run, and can differ from the `.qzv` in the second or third decimal,
+  exactly as two `.qzv` from two QIIME2 runs differ from each other. Two cases are handled
+  differently on purpose. When every distance among the samples is zero the statistic is undefined,
+  and so is the p-value here (blank cells); the `.qzv` shows p = 0.001. And a permutation whose
+  pseudo-F *equals* the observed one is counted as such here even when rounding makes the two differ
+  in their last digit; QIIME2 misses about half of those ties, and its p-value is then too small —
+  noticeably so only where many distances are exactly equal (identical samples, or a handful of
+  features per sample).
+- **Sample-classifier accuracy**: identical.
+- **Rarefaction curve**: the *expected* number of observed features at each depth, computed exactly;
+  `alpha-rarefaction.qzv` plots the average of ten random subsamplings, which scatters around it.
+- **Undefined values**: Pielou's evenness does not exist for a sample left with a single feature.
+  Such a sample is left out of that metric's test and boxplot, as QIIME2 does, and the boxplot says
+  how many were.
 
 ## QA / provenance
 
@@ -101,15 +145,20 @@ steps are computed.
   alpha-group-significance-<metric>.qzv          # one per alpha metric tested
   beta-group-significance-<column>-<metric>.qzv  # one per (eligible column, distance metric)
   table-genus.qza, table-genus-relative.qza
-  sample-classifier-<column>/                    # one per eligible, non-skipped column
+  sample-classifier-<column>/                    # one per eligible, non-skipped column, with its
+                                                   # predictions_export/ and test_targets_export/
+  report_tables/                                  # every test result and curve in the report,
+                                                   # as TSV (see above)
+  logs/<step>.log                                 # complete output of each step that ran
   dada2_stats/, sample_frequencies/               # plain-text exports the report reads
   rep_seqs_export/dna-sequences.fasta             # plain-text FASTA the report reads for
                                                    # its sequence-length distribution
   biom_table/taxonomy.tsv                         # also the source of the report's
                                                    # classification-confidence distribution
+  core-metrics-results/<metric>_vector_export/    # plain-text alpha diversity values
   core-metrics-results/<metric>_pcoa_export/      # plain-text PCoA exports the report reads
-  core-metrics-results/<metric>_distance_export/  # plain-text distance-matrix exports the
-                                                   # report reads for its UPGMA dendrograms
+  core-metrics-results/<metric>_distance_export/  # plain-text distance-matrix exports: PERMANOVA
+                                                   # and the report's UPGMA dendrograms
   run_metadata.json                              # QA/provenance record, see above
   pipeline_state.json                            # which steps are done -- what resuming reads
   report.pdf

@@ -252,8 +252,51 @@ def test_classify_samples_custom_n_estimators(mock_run):
     assert cmd[cmd.index('--p-n-estimators') + 1] == '50'
 
 
+def test_has_option_reads_the_actions_own_help(mock_run):
+    mock_run.return_value.stdout = '  --p-sampling-depth INTEGER\n  --p-random-seed INTEGER Seed for ...\n'
+    action = ['diversity', 'core-metrics-phylogenetic']
+    assert qiime_wrapper.has_option(action, '--p-random-seed') is True
+    assert qiime_wrapper.has_option(action, '--p-random-state') is False
+    assert mock_run.call_args.args[0] == ['qiime', 'diversity', 'core-metrics-phylogenetic', '--help']
+
+
 def test_qiime_info(mock_run):
     mock_run.return_value.stdout = 'System versions\nPython version: 3.12.13\n'
     result = qiime_wrapper.qiime_info()
     mock_run.assert_called_once_with(['qiime', 'info'], check=True, capture_output=True, text=True)
     assert result == 'System versions\nPython version: 3.12.13\n'
+
+
+def test_core_diversity_passes_the_seed(mock_run):
+    """Without it, QIIME2 rarefies differently on every run, and every
+    diversity metric with it."""
+    qiime_wrapper.core_diversity(4, 'metadata.tsv', 'rooted.qza', 'table.qza', 'out', random_seed=42)
+    cmd = mock_run.call_args.args[0]
+    assert cmd[cmd.index('--p-random-seed') + 1] == '42'
+
+
+def test_core_diversity_seed_zero_is_a_seed(mock_run):
+    qiime_wrapper.core_diversity(4, 'metadata.tsv', 'rooted.qza', 'table.qza', 'out', random_seed=0)
+    cmd = mock_run.call_args.args[0]
+    assert cmd[cmd.index('--p-random-seed') + 1] == '0'
+
+
+def test_classify_samples_seed_zero_is_a_seed(mock_run):
+    qiime_wrapper.classify_samples('table.qza', 'meta.tsv', 'site', 'out_dir', cv=3, random_state=0)
+    cmd = mock_run.call_args.args[0]
+    assert cmd[cmd.index('--p-random-state') + 1] == '0'
+
+
+def test_every_command_is_noted_in_the_step_log(mock_run, mocker):
+    """The `$ command` line is what tells whoever reads a step's log
+    which command the error under it belongs to."""
+    noted = mocker.patch('qiime2_its.qiime_wrapper.steplog.command')
+    qiime_wrapper.export('table.qza', 'out')
+    noted.assert_called_once_with(mock_run.call_args.args[0])
+    assert noted.call_args.args[0][:3] == ['qiime', 'tools', 'export']
+
+
+def test_classify_samples_passes_the_seed(mock_run):
+    qiime_wrapper.classify_samples('table.qza', 'meta.tsv', 'site', 'out_dir', cv=3, random_state=42)
+    cmd = mock_run.call_args.args[0]
+    assert cmd[cmd.index('--p-random-state') + 1] == '42'

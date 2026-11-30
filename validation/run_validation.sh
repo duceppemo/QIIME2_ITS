@@ -126,6 +126,12 @@ any_fungal_asv () {
 any_file_matches () {
     compgen -G "$1" >/dev/null
 }
+has_rows () {
+    [ -f "$1" ] && [ "$(wc -l < "$1")" -gt 1 ]
+}
+log_has_command_and_output () {
+    grep -qF -- "$2" "$1" && grep -qF -- "$3" "$1"
+}
 check_pipeline_output () {
     local dir="$1"
     check "$dir: report.pdf written" test -s "$dir/report.pdf"
@@ -220,12 +226,26 @@ check "multi_sample_advanced_stats: beta group-significance results written" \
     any_file_matches "$OUT/multi_sample_advanced_stats/beta-group-significance-*.qzv"
 check "multi_sample_advanced_stats: alpha group-significance results written" \
     any_file_matches "$OUT/multi_sample_advanced_stats/alpha-group-significance-*.qzv"
+# The tables the report is built from (computed from QIIME2's exported
+# artifacts, never read out of the visualizations above): each must hold at
+# least one row under its header.
+for table in alpha_diversity alpha_group_significance beta_group_significance \
+             rarefaction_observed_features sample_classifier_accuracy; do
+    check "multi_sample_advanced_stats: report_tables/$table.tsv has results" \
+        has_rows "$OUT/multi_sample_advanced_stats/report_tables/$table.tsv"
+done
+# Not merely a non-empty file (its header line alone would do): the command
+# that ran, and something that command printed.
+check "multi_sample_advanced_stats: a step's log holds its command and its output" \
+    log_has_command_and_output "$OUT/multi_sample_advanced_stats/logs/dada2.log" \
+        '$ qiime dada2 denoise-paired' 'Saved FeatureTable'
 
 # Resuming, into the output folder of the scenario above: the same command
 # again must run no step, and a changed --max-rarefaction-depth the
-# rarefaction plot and nothing else. Against real QIIME2 because that is
-# what decides whether a step can be redone over its own earlier output at
-# all (core-metrics refuses an existing --output-dir, for one).
+# rarefaction plot, the report's rarefaction curve, and nothing else.
+# Against real QIIME2 because that is what decides whether a step can be
+# redone over its own earlier output at all (core-metrics refuses an
+# existing --output-dir, for one).
 steps_run_are () {
     # Which steps a run actually ran, from the record it leaves for the report.
     local ran
@@ -244,8 +264,8 @@ check "multi_sample_resume: an identical command runs no step again" \
 run_case multi_sample_resume_changed "$OUT/multi_sample_advanced_stats" \
     -i "$DATA/multi_sample" -pe --extract-its2 --taxa Fungi \
     --sampling-depth 10 --max-rarefaction-depth 14
-check "multi_sample_resume_changed: only the rarefaction plot is redone" \
-    steps_run_are "$OUT/multi_sample_advanced_stats" "rarefaction"
+check "multi_sample_resume_changed: only the rarefaction plot and curve are redone" \
+    steps_run_are "$OUT/multi_sample_advanced_stats" "rarefaction rarefaction_table"
 METADATA="$saved_metadata"
 
 run_unite_scenario () {

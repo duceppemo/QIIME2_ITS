@@ -1,5 +1,3 @@
-import json
-import zipfile
 
 import pytest
 
@@ -78,212 +76,45 @@ class TestParseOrdination:
         assert proportion_explained == (0.93, 0.06)
 
 
-def _write_alpha_group_significance_qzv(path, column_stats):
-    """column_stats: {column_name: (h, p, {group_label: [values]})}."""
-    with zipfile.ZipFile(path, 'w') as zf:
-        for column, (h, p, groups) in column_stats.items():
-            index = list(groups.keys())
-            data = list(groups.values())
-            group_data = json.dumps({'name': None, 'index': index, 'data': data})
-            content = (
-                f"load_data('{column}',{group_data},"
-                f'{{"initial": 4, "filtered": 4}},'
-                f'{{"H": {h}, "p": {p}}},'
-                f"'<table></table>','kruskal-wallis-pairwise-{column}.csv', 'shannon_entropy');"
-            )
-            zf.writestr(f'uuid1234/data/column-{column}.jsonp', content)
+class TestParseAlphaVector:
+    def test_parses_values_by_sample(self, tmp_path):
+        tsv = tmp_path / 'alpha-diversity.tsv'
+        tsv.write_text('\tshannon_entropy\nsampleA\t1.5\nsampleB\t0.97\n')
+        assert report_data.parse_alpha_vector(tsv) == {'sampleA': 1.5, 'sampleB': 0.97}
+
+    @pytest.mark.parametrize('cell', ['', 'nan', 'NaN'])
+    def test_an_undefined_value_is_none_not_a_number(self, tmp_path, cell):
+        """Pielou's evenness of a sample left with a single feature is
+        0/0. However QIIME2 writes that, it must not reach a statistic or
+        a boxplot as a value (the 0.3.2 report crash, when it was read out
+        of the visualization as None)."""
+        tsv = tmp_path / 'alpha-diversity.tsv'
+        tsv.write_text(f'\tpielou_evenness\nsampleA\t0.8\nsampleB\t{cell}\n')
+        assert report_data.parse_alpha_vector(tsv) == {'sampleA': 0.8, 'sampleB': None}
+
+    def test_numeric_looking_sample_ids_stay_strings(self, tmp_path):
+        tsv = tmp_path / 'alpha-diversity.tsv'
+        tsv.write_text('\tfaith_pd\n001\t2.5\n')
+        assert report_data.parse_alpha_vector(tsv) == {'001': 2.5}
+
+    def test_a_types_directive_row_is_not_a_sample(self, tmp_path):
+        tsv = tmp_path / 'alpha-diversity.tsv'
+        tsv.write_text('id\tfaith_pd\n#q2:types\tnumeric\nsampleA\t2.5\n')
+        assert report_data.parse_alpha_vector(tsv) == {'sampleA': 2.5}
 
 
-class TestParseAlphaGroupSignificance:
-    def test_url_quoted_column_file_names_are_unquoted(self, tmp_path):
-        """q2-diversity names each file column-<quote(column)>.jsonp (and
-        additionally escapes "/" as %2F), so a column with a space used to
-        come back as "Host%20Plant"."""
-        qzv = tmp_path / 'alpha.qzv'
-        _write_alpha_group_significance_qzv(qzv, {
-            'Host%20Plant': (1.0, 0.5, {'oak (n=2)': [1.0, 2.0]}),
-            'site%2Fplot': (1.0, 0.5, {'a (n=2)': [1.0, 2.0]}),
-        })
-        assert set(report_data.parse_alpha_group_significance(qzv)) == {'Host Plant', 'site/plot'}
+class TestParseSampleClasses:
+    def test_returns_the_class_column_name_and_classes_as_text(self, tmp_path):
+        """As text: classes "1"/"2" must compare equal between the
+        predictions and the true classes, whatever either file's types."""
+        tsv = tmp_path / 'true_targets.tsv'
+        tsv.write_text('sample-id\tHost Plant\n#q2:types\tcategorical\n001\t1\nsampleB\t2\n')
+        assert report_data.parse_sample_classes(tsv) == ('Host Plant', {'001': '1', 'sampleB': '2'})
 
-    def test_extracts_h_and_p_per_column(self, tmp_path):
-        qzv = tmp_path / 'alpha.qzv'
-        _write_alpha_group_significance_qzv(qzv, {
-            'site': (0.9166666666666659, 0.6323366621862501,
-                     {'siteA (n=2)': [0.97, 1.52], 'siteB (n=1)': [0.97]}),
-            'host-plant': (1.5, 0.22, {'Pinus (n=1)': [1.1]}),
-        })
-        result = report_data.parse_alpha_group_significance(qzv)
-        assert result['site']['h_statistic'] == 0.9166666666666659
-        assert result['site']['p_value'] == 0.6323366621862501
-        assert result['host-plant']['h_statistic'] == 1.5
-
-    def test_extracts_raw_group_values_with_sample_counts_stripped(self, tmp_path):
-        qzv = tmp_path / 'alpha.qzv'
-        _write_alpha_group_significance_qzv(qzv, {
-            'site': (0.9, 0.6, {'siteA (n=2)': [0.97, 1.52], 'siteB (n=1)': [0.97]}),
-        })
-        result = report_data.parse_alpha_group_significance(qzv)
-        assert result['site']['groups'] == {'siteA': [0.97, 1.52], 'siteB': [0.97]}
-
-    def test_undefined_values_are_dropped_and_counted(self, tmp_path):
-        """Regression test: Pielou's evenness is undefined (0/0) for a
-        sample left with a single feature. q2-diversity writes that NaN as
-        JSON `null`, which used to come back as None inside the group's
-        values and crash the report's boxplots with "unsupported operand
-        type(s) for +: 'float' and 'NoneType'"."""
-        qzv = tmp_path / 'alpha.qzv'
-        _write_alpha_group_significance_qzv(qzv, {
-            'site': (0.43, 0.51, {'siteA (n=3)': [0.5, None, 0.7], 'siteB (n=1)': [None]}),
-        })
-        result = report_data.parse_alpha_group_significance(qzv)
-        assert result['site']['groups'] == {'siteA': [0.5, 0.7], 'siteB': []}
-        assert result['site']['n_undefined'] == 2
-
-    def test_no_undefined_values_counts_zero(self, tmp_path):
-        qzv = tmp_path / 'alpha.qzv'
-        _write_alpha_group_significance_qzv(qzv, {'site': (0.9, 0.6, {'siteA (n=2)': [0.97, 1.52]})})
-        assert report_data.parse_alpha_group_significance(qzv)['site']['n_undefined'] == 0
-
-    def test_no_group_data_object_falls_back_to_empty_groups(self, tmp_path):
-        """Regression-shaped coverage for the group_data_start == -1 branch:
-        a jsonp with no '{' at all after the column-name argument (a
-        malformed/legacy layout) must not crash _extract_json_object -- it
-        should fall back to empty groups while still surfacing the H/p
-        stats the regex already matched independently."""
-        qzv = tmp_path / 'alpha.qzv'
-        content = 'load_data({"H": 0.9, "p": 0.6},no_brace_here)'
-        with zipfile.ZipFile(qzv, 'w') as zf:
-            zf.writestr('uuid1234/data/column-site.jsonp', content)
-
-        result = report_data.parse_alpha_group_significance(qzv)
-
-        assert result['site']['h_statistic'] == 0.9
-        assert result['site']['p_value'] == 0.6
-        assert result['site']['groups'] == {}
-
-
-def _write_beta_group_significance_qzv(path, overview_rows):
-    # Real q2templates output (pandas DataFrame.to_html(), verified against
-    # the installed q2-diversity env) puts each <td> on its own indented
-    # line after its <th>, not immediately adjacent -- a fixture with them
-    # directly adjacent can't tell _BETA_ROW_RE's '\s*' apart from no
-    # whitespace handling at all.
-    html = '<html><body><table>' + ''.join(
-        f'<tr>\n      <th>{k}</th>\n      <td>{v}</td>\n    </tr>' for k, v in overview_rows.items()
-    ) + '</table></body></html>'
-    with zipfile.ZipFile(path, 'w') as zf:
-        zf.writestr('uuid5678/data/index.html', html)
-
-
-class TestParseBetaGroupSignificance:
-    def test_extracts_overview_table(self, tmp_path):
-        qzv = tmp_path / 'beta.qzv'
-        _write_beta_group_significance_qzv(qzv, {
-            'method name': 'PERMANOVA',
-            'test statistic name': 'pseudo-F',
-            'sample size': '6',
-            'number of groups': '3',
-            'test statistic': '2.345',
-            'p-value': '0.012',
-            'number of permutations': '999',
-        })
-        result = report_data.parse_beta_group_significance(qzv)
-        assert result == {
-            'method_name': 'PERMANOVA',
-            'test_statistic_name': 'pseudo-F',
-            'sample_size': 6,
-            'number_of_groups': 3,
-            'test_statistic': 2.345,
-            'p_value': 0.012,
-        }
-
-    def test_missing_field_becomes_none_instead_of_crashing(self, tmp_path):
-        """No test previously exercised _num()'s None-fallback branch (every
-        fixture supplied every field) -- a qzv whose Overview table is
-        missing a numeric field entirely must not raise trying to cast
-        None."""
-        qzv = tmp_path / 'beta.qzv'
-        _write_beta_group_significance_qzv(qzv, {
-            'method name': 'PERMANOVA',
-            'test statistic name': 'pseudo-F',
-            'sample size': '6',
-            'number of groups': '3',
-            'test statistic': '2.345',
-            # 'p-value' deliberately omitted
-        })
-        result = report_data.parse_beta_group_significance(qzv)
-        assert result['p_value'] is None
-
-
-def _write_rarefaction_qzv(path, metric, rows):
-    """rows: {sample_id: {col_name: value_str}}."""
-    fieldnames = sorted({col for row in rows.values() for col in row})
-    lines = ['sample-id,' + ','.join(fieldnames)]
-    for sample_id, row in rows.items():
-        lines.append(sample_id + ',' + ','.join(row.get(c, '') for c in fieldnames))
-    with zipfile.ZipFile(path, 'w') as zf:
-        zf.writestr(f'uuidabcd/data/{metric}.csv', '\n'.join(lines))
-
-
-def _write_classifier_accuracy_qzv(path, tsv_content):
-    with zipfile.ZipFile(path, 'w') as zf:
-        zf.writestr('uuidef01/data/predictive_accuracy.tsv', tsv_content)
-
-
-class TestParseClassifierAccuracy:
-    def test_extracts_summary_rows_ignoring_confusion_matrix(self, tmp_path):
-        """Regression test: the same numbers also appear in an HTML
-        confusion-matrix table with a variable number of columns per class;
-        a fixed <th>/<td> pair extraction (as used for beta-group-
-        significance) would grab an empty leading cell instead. The
-        plain-text export's summary rows always end with the real value."""
-        qzv = tmp_path / 'accuracy.qzv'
-        _write_classifier_accuracy_qzv(qzv,
-            '\t1\t2\tOverall Accuracy\n'
-            '1\t1.0\t0.0\t\n'
-            '2\t1.0\t0.0\t\n'
-            'Overall Accuracy\t\t\t0.3333333333333333\n'
-            'Baseline Accuracy\t\t\t0.6666666666666666\n'
-            'Accuracy Ratio\t\t\t0.5\n')
-        result = report_data.parse_classifier_accuracy(qzv)
-        assert result == {
-            'overall_accuracy': 0.3333333333333333,
-            'baseline_accuracy': 0.6666666666666666,
-            'accuracy_ratio': 0.5,
-        }
-
-
-class TestParseRarefactionCurve:
-    def test_averages_iterations_per_depth_sorted_by_depth(self, tmp_path):
-        qzv = tmp_path / 'raref.qzv'
-        _write_rarefaction_qzv(qzv, 'observed_features', {
-            'sampleA': {
-                'depth-1_iter-1': '1.0', 'depth-1_iter-2': '1.0',
-                'depth-5_iter-1': '3.0', 'depth-5_iter-2': '5.0',
-                # A real per-metric CSV export (verified against the
-                # installed q2-diversity env: alpha rarefaction's visualizer
-                # does `data.join(metadata.to_dataframe())` before writing
-                # the CSV) has metadata columns alongside the depth-* ones --
-                # without one here, the depth_cols = [... startswith('depth-')
-                # ...] filter is never actually exercised against a column it
-                # needs to exclude.
-                'site': 'siteA',
-            },
-        })
-        curves = report_data.parse_rarefaction_curve(qzv, 'observed_features')
-        assert curves['sampleA'] == [(1, 1.0), (5, 4.0)]
-
-    def test_skips_depths_beyond_a_samples_reads(self, tmp_path):
-        """A shallow sample has blank cells at depths it can't reach -- those
-        should be skipped, not treated as zero."""
-        qzv = tmp_path / 'raref.qzv'
-        _write_rarefaction_qzv(qzv, 'shannon', {
-            'sampleA': {'depth-1_iter-1': '1.0', 'site': 'siteA'},
-            'sampleB': {'site': 'siteB'},  # blank at every depth column
-        })
-        curves = report_data.parse_rarefaction_curve(qzv, 'shannon')
-        assert curves['sampleB'] == []
+    def test_predictions_file_layout(self, tmp_path):
+        tsv = tmp_path / 'predictions.tsv'
+        tsv.write_text('SampleID\tprediction\nsampleA\toak\n')
+        assert report_data.parse_sample_classes(tsv) == ('prediction', {'sampleA': 'oak'})
 
 
 class TestBuildGenusAbundanceTable:

@@ -18,7 +18,7 @@ Scenarios covered by the default run:
 - multi-sample diversity/composition/classifier stats and the PDF report, including a deliberately
   near-empty sample
 - [resuming](Pipeline-Usage#resuming-a-run) that run: the same command again runs no step, a changed
-  `--max-rarefaction-depth` only the rarefaction plot
+  `--max-rarefaction-depth` only the rarefaction plot and the report's rarefaction curve
 
 ## Running it
 
@@ -30,8 +30,9 @@ validation/run_validation.sh
 ```
 Exits non-zero on the first failure -- including failed *output* checks, not just crashes: one
 taxonomy line per reference sequence for both trainers, a `report.pdf`/`run_metadata.json` and
-every ASV classified as fungal (kingdom + phylum -- the bundled reads are unrelated to the toy classifier's 4 species, so nothing deeper is asserted) for each scenario, and group-significance results for the
-multi-sample one. Output and logs go to `validation/output/` (gitignored, regenerated each run).
+every ASV classified as fungal (kingdom + phylum -- the bundled reads are unrelated to the toy classifier's 4 species, so nothing deeper is asserted) for each scenario, and group-significance results, the tables the report is
+built from (`report_tables/`), a step's log and which steps a resumed run redoes for the multi-sample
+one. Output and logs go to `validation/output/` (gitignored, regenerated each run).
 Needs network access (NCBI Entrez for the 20 reference sequences, and NCBI's ~70 MB
 `taxdump.tar.gz`). A custom `output_dir` is wiped at the start of a run, so the script refuses an
 existing non-empty directory it didn't create itself.

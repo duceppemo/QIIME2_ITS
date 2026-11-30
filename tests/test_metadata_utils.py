@@ -149,6 +149,68 @@ class TestClassSizes:
         assert counts == {'siteA': 1}
 
 
+class TestAlphaGroupSignificanceColumns:
+    """The columns `qiime diversity alpha-group-significance` tests:
+    categorical, more than one value, and not a different value for every
+    sample -- among the samples given, and whatever their group sizes."""
+
+    @pytest.fixture
+    def path(self, tmp_path):
+        path = tmp_path / 'metadata.tsv'
+        path.write_text('sample-id\tsite\tplot\tcountry\tdepth_cm\tHost Plant\n'
+                        's1\tA\tp1\tCA\t10\toak\ns2\tA\tp2\tCA\t20\t\ns3\tB\tp3\tCA\t30\toak\n')
+        return path
+
+    def test_in_file_order_with_their_real_names(self, path):
+        # plot: all different. country: a single value. depth_cm: numeric.
+        # Host Plant: a single value once its missing one is set aside.
+        assert metadata_utils.alpha_group_significance_columns(path, ['s1', 's2', 's3']) == ['site']
+
+    def test_a_group_of_one_is_enough(self, path):
+        """Looser than eligible_categorical_columns(), which wants two
+        samples in at least two groups: "site" is A, A, B."""
+        assert metadata_utils.alpha_group_significance_columns(path, ['s1', 's2', 's3']) == ['site']
+        assert metadata_utils.eligible_categorical_columns(path, ['s1', 's2', 's3']) == []
+
+    @pytest.mark.parametrize('value', ['NaN', 'nan', 'inf', '-Infinity', '1_000', '0x7E4'])
+    def test_a_column_is_only_numeric_if_qiime2_would_read_every_value_as_a_number(self, tmp_path, value):
+        """Regression test: float() takes all of these, QIIME2 none. A
+        "year" column of 2019, 2020, 2020 and one "NaN" is categorical to
+        QIIME2 -- and was dropped here as numeric, without a word."""
+        path = tmp_path / 'metadata.tsv'
+        path.write_text(f'sample-id\tyear\ns1\t2019\ns2\t2020\ns3\t2020\ns4\t{value}\n')
+        assert metadata_utils.parse_metadata_columns(path) == {'year': 'categorical'}
+        assert metadata_utils.alpha_group_significance_columns(path, ['s1', 's2', 's3', 's4']) == ['year']
+
+    def test_a_blank_cell_in_the_types_row_leaves_that_column_to_be_inferred(self, tmp_path):
+        """Regression test: any cell of a #q2:types row that wasn't
+        "numeric" was read as "categorical", a blank one included. QIIME2
+        infers such a column from its values -- so a numeric "depth" was
+        tested and plotted here as groups, where QIIME2 refuses it."""
+        path = tmp_path / 'metadata.tsv'
+        path.write_text('sample-id\tdepth\tsite\tyear\n#q2:types\t\tcategorical\n'
+                        's1\t10\tA\t2020\ns2\t10\tA\t2021\ns3\t20\tB\t2020\ns4\t20\tB\t2021\n')
+        assert metadata_utils.parse_metadata_columns(path) == {
+            'depth': 'numeric', 'site': 'categorical', 'year': 'numeric'}  # year: the row stops short of it
+        assert metadata_utils.eligible_categorical_columns(path, ['s1', 's2', 's3', 's4']) == ['site']
+
+    def test_a_declared_type_still_wins_over_what_the_values_look_like(self, tmp_path):
+        path = tmp_path / 'metadata.tsv'
+        path.write_text('sample-id\tplot\n#q2:types\tcategorical\ns1\t1\ns2\t1\ns3\t2\ns4\t2\n')
+        assert metadata_utils.parse_metadata_columns(path) == {'plot': 'categorical'}
+
+    @pytest.mark.parametrize('value', ['2021', '-1.5', '.5', '5.', '1e5', '1E-3', '+3', ''])
+    def test_what_qiime2_reads_as_a_number_keeps_a_column_numeric(self, tmp_path, value):
+        path = tmp_path / 'metadata.tsv'
+        path.write_text(f'sample-id\tyear\ns1\t2019\ns2\t2020\ns3\t2020\ns4\t{value}\n')
+        assert metadata_utils.parse_metadata_columns(path) == {'year': 'numeric'}
+
+    def test_depends_on_the_samples_given(self, path):
+        assert metadata_utils.alpha_group_significance_columns(path, ['s1', 's3']) == []
+        assert metadata_utils.has_alpha_group_significance_column(path, ['s1', 's3']) is False
+        assert metadata_utils.has_alpha_group_significance_column(path, ['s1', 's2', 's3']) is True
+
+
 class TestFinalSampleIds:
     def test_filters_out_zero_read_samples(self):
         sample_frequencies = {'sampleA': 19.0, 'sampleB': 0.0, 'sampleC': 7.0}

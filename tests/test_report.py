@@ -7,9 +7,10 @@ the left margin between calls the way cell(new_x='LMARGIN') does, which blew
 up on the second line of the title page.
 """
 import json
-import zipfile
 
-from qiime2_its import report
+import pytest
+
+from qiime2_its import report, report_tables
 
 
 def _page_titles(mocker):
@@ -37,40 +38,20 @@ def _page_titles(mocker):
     return titles
 
 
-def _write_alpha_qzv(path, column_stats):
-    with zipfile.ZipFile(path, 'w') as zf:
-        for column, (h, p, groups) in column_stats.items():
-            group_data = json.dumps({'name': None, 'index': list(groups), 'data': list(groups.values())})
-            content = (f"load_data('{column}',{group_data},{{}},"
-                       f'{{"H": {h}, "p": {p}}},\'<table></table>\',\'x.csv\', \'metric\');')
-            zf.writestr(f'uuid1/data/column-{column}.jsonp', content)
+def _write_table(output_folder, name, header, rows):
+    """One of report_tables.py's files, as the pipeline would have left it."""
+    folder = output_folder / report_tables.FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(''.join('\t'.join(str(cell) for cell in row) + '\n' for row in [header, *rows]))
 
 
-def _write_beta_qzv(path, overview_rows):
-    # Real q2templates output (pandas DataFrame.to_html()) puts each <td> on
-    # its own indented line after its <th>, not directly adjacent -- see the
-    # matching comment in test_report_data.py's _write_beta_group_significance_qzv.
-    html = '<html><body><table>' + ''.join(
-        f'<tr>\n      <th>{k}</th>\n      <td>{v}</td>\n    </tr>' for k, v in overview_rows.items()
-    ) + '</table></body></html>'
-    with zipfile.ZipFile(path, 'w') as zf:
-        zf.writestr('uuid2/data/index.html', html)
+_ALPHA_TEST_HEADER = ['metric', 'column', 'H', 'p_value', 'groups', 'samples', 'undefined_values']
+_BETA_TEST_HEADER = ['column', 'metric', 'method', 'test_statistic_name', 'test_statistic', 'p_value',
+                     'sample_size', 'number_of_groups', 'permutations']
 
 
-def _write_rarefaction_qzv(path, metrics_rows):
-    """metrics_rows: {metric: {sample_id: {col: value}}}."""
-    with zipfile.ZipFile(path, 'w') as zf:
-        for metric, rows in metrics_rows.items():
-            fieldnames = sorted({c for row in rows.values() for c in row})
-            lines = ['sample-id,' + ','.join(fieldnames)]
-            for sample_id, row in rows.items():
-                lines.append(sample_id + ',' + ','.join(row.get(c, '') for c in fieldnames))
-            zf.writestr(f'uuid3/data/{metric}.csv', '\n'.join(lines))
-
-
-def _write_classifier_qzv(path, accuracy_tsv):
-    with zipfile.ZipFile(path, 'w') as zf:
-        zf.writestr('uuid4/data/predictive_accuracy.tsv', accuracy_tsv)
+def _beta_row(column, metric, statistic, p_value):
+    return [column, metric, 'PERMANOVA', 'pseudo-F', statistic, p_value, 4, 2, 999]
 
 
 def _build_synthetic_output_folder(tmp_path):
@@ -118,27 +99,18 @@ def _build_synthetic_output_folder(tmp_path):
             'sampleD\t0.7\t0.6\t0.2\t0.0\n'
         )
 
-    _write_alpha_qzv(out / 'alpha-group-significance-shannon.qzv', {
-        'site': (0.9, 0.6, {'siteA (n=2)': [0.97, 1.5], 'siteB (n=2)': [1.2, 1.3]}),
-    })
-    _write_beta_qzv(out / 'beta-group-significance-site-bray_curtis.qzv', {
-        'method name': 'PERMANOVA', 'test statistic name': 'pseudo-F',
-        'sample size': '4', 'number of groups': '2', 'test statistic': '1.5', 'p-value': '0.2',
-    })
-    _write_beta_qzv(out / 'beta-group-significance-host-plant-unweighted_unifrac.qzv', {
-        'method name': 'PERMANOVA', 'test statistic name': 'pseudo-F',
-        'sample size': '4', 'number of groups': '2', 'test statistic': '0.4', 'p-value': '0.5',
-    })
-    _write_rarefaction_qzv(out / 'alpha-rarefaction.qzv', {
-        'observed_features': {
-            'sampleA': {'depth-1_iter-1': '1.0', 'depth-1_iter-2': '1.0'},
-            'sampleB': {'depth-1_iter-1': '1.0', 'depth-1_iter-2': '2.0'},
-        },
-    })
-    (out / 'sample-classifier-site').mkdir(parents=True)
-    _write_classifier_qzv(out / 'sample-classifier-site' / 'accuracy_results.qzv',
-                           'x\tA\tB\tOverall Accuracy\nA\t1.0\t0.0\t\nB\t0.0\t1.0\t\n'
-                           'Overall Accuracy\t\t\t0.75\nBaseline Accuracy\t\t\t0.5\nAccuracy Ratio\t\t\t1.5\n')
+    _write_table(out, report_tables.ALPHA_DIVERSITY, ['sample-id', 'shannon'],
+                 [['sampleA', 0.97], ['sampleB', 1.5], ['sampleC', 1.2], ['sampleD', 1.3]])
+    _write_table(out, report_tables.ALPHA_GROUP_SIGNIFICANCE, _ALPHA_TEST_HEADER,
+                 [['shannon', 'site', 0.9, 0.6, 2, 4, 0]])
+    _write_table(out, report_tables.BETA_GROUP_SIGNIFICANCE, _BETA_TEST_HEADER,
+                 [_beta_row('site', 'bray_curtis', 1.5, 0.2),
+                  _beta_row('host-plant', 'unweighted_unifrac', 0.4, 0.5)])
+    _write_table(out, report_tables.RAREFACTION, ['sample-id', 'depth', 'observed_features'],
+                 [['sampleA', 1, 1.0], ['sampleA', 5, 1.8], ['sampleB', 1, 1.0], ['sampleB', 5, 1.5]])
+    _write_table(out, report_tables.CLASSIFIER_ACCURACY,
+                 ['column', 'overall_accuracy', 'baseline_accuracy', 'accuracy_ratio', 'test_samples'],
+                 [['site', 0.75, 0.5, 1.5, 4]])
 
     (out / 'run_metadata.json').write_text(json.dumps(_SAMPLE_RUN_METADATA))
 
@@ -148,29 +120,6 @@ def _build_synthetic_output_folder(tmp_path):
         'sampleA\tsiteA\nsampleB\tsiteA\nsampleC\tsiteB\nsampleD\tsiteB\n'
     )
     return out, metadata_path
-
-
-class TestSplitBetaStem:
-    """Regression coverage for the overlapping-text bug real report.pdf
-    generation caught: the beta-group-significance table used to dump the
-    whole beta-group-significance-{column}-{metric}.qzv stem into one cell,
-    which overflowed its column and drew over the next one for anything but
-    the shortest column names."""
-
-    def test_splits_column_and_metric(self):
-        assert report._split_beta_stem('beta-group-significance-site-bray_curtis') == \
-            ('site', 'bray_curtis')
-
-    def test_handles_hyphenated_column_names(self):
-        # Metadata column names can themselves contain hyphens (e.g.
-        # "host-plant"), so this can't be a naive rsplit('-', 1).
-        assert report._split_beta_stem('beta-group-significance-host-plant-unweighted_unifrac') == \
-            ('host-plant', 'unweighted_unifrac')
-
-    def test_unrecognized_metric_suffix_falls_back_to_whole_remainder(self):
-        column, metric = report._split_beta_stem('beta-group-significance-site-some_new_metric')
-        assert metric == ''
-        assert column == 'site-some_new_metric'
 
 
 class TestSignificantColumns:
@@ -206,6 +155,17 @@ class TestSignificanceNote:
         note = report._significance_note('site', [])
         assert 'default' in note
         assert 'came back statistically significant' not in note
+
+    def test_a_tested_column_that_was_not_significant_is_said_to_be_so(self):
+        assert 'did not reach statistical significance' in report._significance_note('site', [], [0.2, None])
+
+    @pytest.mark.parametrize('pvalues', [[], [None], [None, None]])
+    def test_a_column_no_test_gave_a_result_for_is_not_called_non_significant(self, pvalues):
+        """Undefined for these samples, or every value identical: "did not
+        reach significance" would report the outcome of a test that had none."""
+        note = report._significance_note('site', [], pvalues)
+        assert 'no test above gave a result' in note
+        assert 'did not reach' not in note
 
 
 class TestFitCellText:
@@ -766,40 +726,106 @@ class TestBuildReport:
                           'Sample classifier results'):
             assert expected in titles, f'missing page: {expected!r}'
 
-    def test_column_names_sanitized_for_file_names_are_mapped_back(self, tmp_path, mocker):
-        """Regression test: the pipeline names its per-column outputs after
-        safe_filename_component(column), and q2-diversity URL-quotes the
-        column in its alpha jsonp file names, so "Host Plant" came back as
-        "Host_Plant" / "Host%20Plant" -- matching nothing in the metadata
-        (every sample lost its group) and printed mangled in the tables."""
+    def test_a_column_name_with_a_space_keeps_its_name_and_its_groups(self, tmp_path, mocker):
+        """Regression test: "Host Plant" used to come back from the
+        pipeline's file names as "Host_Plant" / "Host%20Plant" -- matching
+        nothing in the metadata (every sample lost its group) and printed
+        mangled in the tables. The tables now carry the real name."""
         output_folder, metadata_path = _build_synthetic_output_folder(tmp_path)
         metadata_path.write_text(
             'sample-id\tsite\tHost Plant\n#q2:types\tcategorical\tcategorical\n'
             'sampleA\tsiteA\toak\nsampleB\tsiteA\tpine\nsampleC\tsiteB\toak\nsampleD\tsiteB\tpine\n')
-        _write_beta_qzv(output_folder / 'beta-group-significance-Host_Plant-bray_curtis.qzv', {
-            'method name': 'PERMANOVA', 'test statistic name': 'pseudo-F',
-            'sample size': '4', 'number of groups': '2', 'test statistic': '9.5', 'p-value': '0.01',
-        })
-        _write_alpha_qzv(output_folder / 'alpha-group-significance-shannon.qzv', {
-            'Host%20Plant': (5.0, 0.01, {'oak (n=2)': [0.9, 1.5], 'pine (n=2)': [2.2, 2.3]}),
-        })
-        (output_folder / 'sample-classifier-Host_Plant').mkdir()
-        _write_classifier_qzv(output_folder / 'sample-classifier-Host_Plant' / 'accuracy_results.qzv',
-                               'Overall Accuracy\t\t\t0.75\n')
+        _write_table(output_folder, report_tables.BETA_GROUP_SIGNIFICANCE, _BETA_TEST_HEADER,
+                     [_beta_row('Host Plant', 'bray_curtis', 9.5, 0.01)])
+        _write_table(output_folder, report_tables.ALPHA_GROUP_SIGNIFICANCE, _ALPHA_TEST_HEADER,
+                     [['shannon', 'Host Plant', 5.0, 0.01, 2, 4, 0]])
+        _write_table(output_folder, report_tables.CLASSIFIER_ACCURACY,
+                     ['column', 'overall_accuracy', 'baseline_accuracy', 'accuracy_ratio', 'test_samples'],
+                     [['Host Plant', 0.75, 0.5, 1.5, 4]])
         titles = _page_titles(mocker)
         tables = mocker.spy(report._ReportPDF, 'add_table_page')
         pcoa = mocker.spy(report, '_pcoa_figure')
+        boxplot = mocker.spy(report, '_alpha_boxplot_figure')
 
         report.build_report(output_folder, metadata_path)
 
         assert 'Host Plant: Bray-Curtis PCoA' in titles
         assert 'Alpha diversity by Host Plant' in titles
-        assert not any('Host_Plant' in title or 'Host%20Plant' in title for title in titles)
         host_plant_calls = [call for call in pcoa.call_args_list if call.args[3] == 'Host Plant']
         assert host_plant_calls and host_plant_calls[0].kwargs['group_color'].keys() == {'oak', 'pine'}
+        alpha_results = next(call.args[0] for call in boxplot.call_args_list if call.args[1] == 'Host Plant')
+        assert alpha_results['shannon']['Host Plant']['groups'] == {'oak': [0.97, 1.2], 'pine': [1.5, 1.3]}
         table_cells = {str(cell) for call in tables.call_args_list for row in call.args[3] for cell in row}
         assert 'Host Plant' in table_cells
-        assert 'Host_Plant' not in table_cells and 'Host%20Plant' not in table_cells
+
+    def test_a_test_with_no_answer_is_a_blank_cell_not_a_crash(self, tmp_path, mocker):
+        """Every sample with the same value: Kruskal-Wallis has no H and no
+        p, and the table says so with empty cells."""
+        output_folder, metadata_path = _build_synthetic_output_folder(tmp_path)
+        _write_table(output_folder, report_tables.ALPHA_GROUP_SIGNIFICANCE, _ALPHA_TEST_HEADER,
+                     [['shannon', 'site', '', '', 2, 4, 0]])
+        tables = mocker.spy(report._ReportPDF, 'add_table_page')
+
+        report.build_report(output_folder, metadata_path)
+
+        alpha_rows = next(call.args[3] for call in tables.call_args_list if call.args[1].startswith('Alpha'))
+        assert alpha_rows == [['shannon', 'site', '', '']]
+
+    def test_undefined_alpha_values_are_left_out_of_the_boxplot_and_counted(self, tmp_path, mocker):
+        output_folder, metadata_path = _build_synthetic_output_folder(tmp_path)
+        _write_table(output_folder, report_tables.ALPHA_DIVERSITY, ['sample-id', 'evenness'],
+                     [['sampleA', 0.8], ['sampleB', ''], ['sampleC', ''], ['sampleD', '']])
+        _write_table(output_folder, report_tables.ALPHA_GROUP_SIGNIFICANCE, _ALPHA_TEST_HEADER,
+                     [['evenness', 'site', 0.5, 0.5, 2, 1, 3]])
+        boxplot = mocker.spy(report, '_alpha_boxplot_figure')
+
+        report.build_report(output_folder, metadata_path)
+
+        assert boxplot.call_args.args[0] == {
+            'evenness': {'site': {'groups': {'siteA': [0.8], 'siteB': []}, 'n_undefined': 3}}}
+
+    def test_an_output_folder_without_the_tables_still_gets_its_other_pages(self, tmp_path, mocker):
+        """--skip-advanced-stats, or a folder written before the tables
+        existed: no statistics pages, and no crash looking for them."""
+        import shutil
+        output_folder, metadata_path = _build_synthetic_output_folder(tmp_path)
+        shutil.rmtree(output_folder / report_tables.FOLDER)
+        titles = _page_titles(mocker)
+
+        report.build_report(output_folder, metadata_path)
+
+        assert 'DADA2 read retention' in titles and 'Genus-level relative abundance' in titles
+        assert not any(title.startswith(('Alpha diversity', 'Beta diversity', 'Rarefaction', 'Sample classifier'))
+                       for title in titles)
+
+    def test_an_older_output_folder_is_told_what_its_report_is_missing(self, tmp_path, capsys):
+        """Until 0.3.3 these pages were read out of QIIME2's
+        visualizations, so rebuilding the report of such a folder gave all
+        of them. It no longer can -- which must not pass unnoticed."""
+        import shutil
+        output_folder, metadata_path = _build_synthetic_output_folder(tmp_path)
+        shutil.rmtree(output_folder / report_tables.FOLDER)
+        (output_folder / 'alpha-rarefaction.qzv').write_bytes(b'')  # what every earlier run left
+
+        report.build_report(output_folder, metadata_path)
+
+        warning = capsys.readouterr().out
+        assert 'has no report_tables/ folder' in warning and 'run qiime2-its into that folder again' in warning
+
+    def test_no_such_warning_for_a_folder_no_run_ever_got_far_in(self, tmp_path, capsys):
+        """No tables and no rarefaction visualization either: nothing an
+        older version would have shown is being left out."""
+        import shutil
+        output_folder, metadata_path = _build_synthetic_output_folder(tmp_path)
+        shutil.rmtree(output_folder / report_tables.FOLDER)
+        report.build_report(output_folder, metadata_path)
+        assert 'report_tables' not in capsys.readouterr().out
+
+    def test_no_such_warning_for_a_folder_that_has_its_tables(self, tmp_path, capsys):
+        output_folder, metadata_path = _build_synthetic_output_folder(tmp_path)
+        (output_folder / 'alpha-rarefaction.qzv').write_bytes(b'')
+        report.build_report(output_folder, metadata_path)
+        assert 'report_tables' not in capsys.readouterr().out
 
     def test_auto_picks_first_eligible_column_when_not_specified(self, tmp_path, mocker):
         output_folder, metadata_path = _build_synthetic_output_folder(tmp_path)
@@ -865,10 +891,8 @@ class TestBuildReport:
             'sampleA\tsiteA\ttreatA\nsampleB\tsiteA\ttreatA\n'
             'sampleC\tsiteB\ttreatB\nsampleD\tsiteB\ttreatB\n'
         )
-        _write_beta_qzv(output_folder / 'beta-group-significance-treatment-bray_curtis.qzv', {
-            'method name': 'PERMANOVA', 'test statistic name': 'pseudo-F',
-            'sample size': '4', 'number of groups': '2', 'test statistic': '9.0', 'p-value': '0.01',
-        })
+        _write_table(output_folder, report_tables.BETA_GROUP_SIGNIFICANCE, _BETA_TEST_HEADER,
+                     [_beta_row('site', 'bray_curtis', 1.5, 0.2), _beta_row('treatment', 'bray_curtis', 9.0, 0.01)])
         titles = _page_titles(mocker)
 
         report_path = report.build_report(output_folder, metadata_path)
