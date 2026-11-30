@@ -463,7 +463,8 @@ def _alpha_boxplot_figure(alpha_results, report_column, group_color=None):
     # regardless of how long the label text is.
     rotation = 90 if n_groups > _MANY_SAMPLES_THRESHOLD else 45
     for ax, metric in zip(flat_axes, metrics):
-        groups = alpha_results[metric].get(report_column, {}).get('groups', {})
+        column_stats = alpha_results[metric].get(report_column, {})
+        groups = column_stats.get('groups', {})
         labels = sorted(groups)
         data = [groups[label] for label in labels]
         if data:
@@ -471,7 +472,16 @@ def _alpha_boxplot_figure(alpha_results, report_column, group_color=None):
             for i, patch in enumerate(bp['boxes']):
                 patch.set_facecolor(group_color.get(labels[i], _COLORBLIND_PALETTE[i % len(_COLORBLIND_PALETTE)]))
                 patch.set_alpha(0.75)
-        ax.set_title(metric)
+        # Samples whose value is undefined for this metric (see
+        # parse_alpha_group_significance) aren't in `groups` -- say so, since
+        # a box drawn from fewer samples than its group has (or no box at
+        # all) otherwise looks like every sample is accounted for.
+        n_undefined = column_stats.get('n_undefined', 0)
+        if n_undefined:
+            noun = 'sample' if n_undefined == 1 else 'samples'
+            ax.set_title(f'{metric}\n({n_undefined} {noun} with undefined value omitted)', fontsize=10)
+        else:
+            ax.set_title(metric)
         ax.tick_params(axis='x', rotation=rotation)
     for ax in flat_axes[n:]:
         ax.set_visible(False)

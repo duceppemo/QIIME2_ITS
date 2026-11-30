@@ -126,6 +126,25 @@ class TestParseAlphaGroupSignificance:
         result = report_data.parse_alpha_group_significance(qzv)
         assert result['site']['groups'] == {'siteA': [0.97, 1.52], 'siteB': [0.97]}
 
+    def test_undefined_values_are_dropped_and_counted(self, tmp_path):
+        """Regression test: Pielou's evenness is undefined (0/0) for a
+        sample left with a single feature. q2-diversity writes that NaN as
+        JSON `null`, which used to come back as None inside the group's
+        values and crash the report's boxplots with "unsupported operand
+        type(s) for +: 'float' and 'NoneType'"."""
+        qzv = tmp_path / 'alpha.qzv'
+        _write_alpha_group_significance_qzv(qzv, {
+            'site': (0.43, 0.51, {'siteA (n=3)': [0.5, None, 0.7], 'siteB (n=1)': [None]}),
+        })
+        result = report_data.parse_alpha_group_significance(qzv)
+        assert result['site']['groups'] == {'siteA': [0.5, 0.7], 'siteB': []}
+        assert result['site']['n_undefined'] == 2
+
+    def test_no_undefined_values_counts_zero(self, tmp_path):
+        qzv = tmp_path / 'alpha.qzv'
+        _write_alpha_group_significance_qzv(qzv, {'site': (0.9, 0.6, {'siteA (n=2)': [0.97, 1.52]})})
+        assert report_data.parse_alpha_group_significance(qzv)['site']['n_undefined'] == 0
+
     def test_no_group_data_object_falls_back_to_empty_groups(self, tmp_path):
         """Regression-shaped coverage for the group_data_start == -1 branch:
         a jsonp with no '{' at all after the column-name argument (a
