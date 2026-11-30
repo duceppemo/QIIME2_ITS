@@ -8,6 +8,8 @@ for further processing (e.g. size filtering, empty-record cleanup).
 """
 import subprocess
 
+from qiime2_its import steplog
+
 # CLI-friendly taxon names (as used by this pipeline's own --taxa flag) mapped
 # to the single-letter codes the `qiime itsxpress` plugin expects.
 TAXA_CODES = {
@@ -35,6 +37,7 @@ TAXA_CODES = {
 
 
 def _run(cmd):
+    steplog.command(cmd)
     subprocess.run(cmd, check=True)
 
 

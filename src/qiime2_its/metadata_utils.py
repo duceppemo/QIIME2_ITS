@@ -35,14 +35,17 @@ def safe_filename_component(text):
     return re.sub(r'[^A-Za-z0-9._-]', '_', text)
 
 
+# What QIIME2 itself takes for a number when it infers a column's type
+# (its metadata reader's own pattern). Narrower than float(): "nan", "inf"
+# and "1_000" are text to QIIME2, and a column holding one of them is
+# categorical -- tested, plotted and classified as such.
+_NUMBER_RE = re.compile(r'^[-+]?(?:\d*\.\d+|\d+\.?)(?:[Ee][+-]?\d+)?$')
+
+
 def _is_numeric(value):
     if value == '':
         return True  # a missing value doesn't disqualify numeric inference
-    try:
-        float(value)
-        return True
-    except ValueError:
-        return False
+    return _NUMBER_RE.match(value) is not None
 
 
 def read_metadata_rows(path):
@@ -109,12 +112,16 @@ def read_metadata_rows(path):
 def _column_types(header, types_row, data_rows):
     columns = header[1:]
 
-    if types_row is not None:
-        return {col: ('numeric' if t.strip().lower() == 'numeric' else 'categorical')
-                for col, t in zip(columns, types_row)}
+    # A #q2:types row may leave a column's cell blank (or stop short of the
+    # last columns): QIIME2 then infers that column's type from its values,
+    # as it does for every column when there is no such row.
+    declared = dict(zip(columns, (t.strip().lower() for t in types_row))) if types_row is not None else {}
 
     result = {}
     for i, col in enumerate(columns):
+        if declared.get(col):
+            result[col] = 'numeric' if declared[col] == 'numeric' else 'categorical'
+            continue
         values = [row[i + 1] for row in data_rows if len(row) > i + 1]
         result[col] = 'numeric' if values and all(_is_numeric(v) for v in values) else 'categorical'
     return result
@@ -195,9 +202,10 @@ def final_sample_ids(sample_frequencies, fallback_sample_ids):
 
 
 def eligible_categorical_columns(path, sample_ids, min_per_group=2):
-    """Categorical columns with >=2 distinct values, each held by at least
-    `min_per_group` of the given `sample_ids`. Preserves metadata-file column
-    order.
+    """Categorical columns in which at least two values are each held by
+    at least `min_per_group` of the given `sample_ids` (other values may be
+    held by fewer: sites of 2, 2 and 1 samples qualify). Preserves
+    metadata-file column order.
     """
     eligible = []
     for col, counts in _categorical_class_sizes(path, sample_ids):
@@ -207,16 +215,23 @@ def eligible_categorical_columns(path, sample_ids, min_per_group=2):
     return eligible
 
 
+def alpha_group_significance_columns(path, sample_ids):
+    """The categorical columns `qiime diversity alpha-group-significance`
+    tests, in metadata-file order.
+
+    Its requirement is looser than `eligible_categorical_columns`'s two
+    groups of two or more: a column just needs 2+ distinct values with at
+    least one repeated (not every value unique, which reads as an ID
+    column) and not every sample sharing one value.
+    """
+    return [col for col, counts in _categorical_class_sizes(path, sample_ids)
+            if len(counts) >= 2 and any(n >= 2 for n in counts.values())]
+
+
 def has_alpha_group_significance_column(path, sample_ids):
     """True if at least one categorical column is usable for
-    `qiime diversity alpha-group-significance`.
-
-    That action tests every categorical column in the metadata file in one
-    call and fails outright (for the whole file, not just skipping a column)
-    if none qualify -- its own requirement is looser than
-    `eligible_categorical_columns`'s >=2-per-group rule: a column just needs
-    2+ distinct values with at least one repeated (not every value unique,
-    which reads as an ID column) and not every sample sharing one value.
+    `qiime diversity alpha-group-significance`: that action tests every
+    categorical column in the metadata file in one call and fails outright
+    (for the whole file, not just skipping a column) if none qualify.
     """
-    return any(len(counts) >= 2 and any(n >= 2 for n in counts.values())
-               for _col, counts in _categorical_class_sizes(path, sample_ids))
+    return bool(alpha_group_significance_columns(path, sample_ids))

@@ -172,3 +172,17 @@ class TestMain:
         train_unite.main()
 
         mock_run.assert_called_once_with('unite.tgz', '/out', 'rachis-qiime2-2026.7')
+
+
+def test_the_environment_name_is_optional_and_then_nothing_is_compared(mocker, tmp_path, capsys):
+    """-q only ever served to warn when it named another environment than
+    the active one."""
+    args = train_unite.build_parser().parse_args(['-u', 'unite.tgz', '-o', '/out'])
+    assert args.qiime2 is None
+
+    mocker.patch('qiime2_its.cli.train_unite.env_checks.check_qiime2_env_active',
+                 return_value='rachis-qiime2-2026.7')
+    mocker.patch('qiime2_its.cli.train_unite.os.path.isfile', side_effect=RuntimeError('past the check'))
+    with pytest.raises(RuntimeError, match='past the check'):
+        train_unite.run('unite.tgz', tmp_path / 'out')
+    assert 'Warning' not in capsys.readouterr().out

@@ -40,7 +40,6 @@ pip install qiime2-its
 
 # 3. Run it:
 qiime2-its \
-    -q rachis-qiime2-$VERSION \
     -i /input_folder/ -o /output_folder/ \
     -m qiime2_metadata.tsv -c classifier.qza \
     -pe --extract-its2 --taxa Fungi

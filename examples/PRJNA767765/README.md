@@ -7,6 +7,8 @@ report it produced, so you can **see what you get before trying it**:
 one disclosed edit: before publishing, the user name, host name and the home-directory part of the
 program path were blanked in `run_metadata.json` and the PDF was rebuilt from the same output
 (`qiime2_its.report.build_report()`), so "Run by" reads "(not recorded)". Nothing else was touched.
+(That was 0.3.2. Current versions build the report from tables that a run of theirs writes, so an
+output folder that old has to be re-run before its report can be rebuilt.)
 
 | | |
 |---|---|

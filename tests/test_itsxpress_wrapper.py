@@ -30,3 +30,9 @@ def test_trim_pair_unmerged_command(mock_run):
     assert cmd[:3] == ['qiime', 'itsxpress', 'trim-pair-output-unmerged']
     assert '--p-taxa' in cmd and cmd[cmd.index('--p-taxa') + 1] == 'O'
     assert '--p-threads' in cmd and cmd[cmd.index('--p-threads') + 1] == '8'
+
+
+def test_itsxpress_commands_are_noted_in_the_step_log(mock_run, mocker):
+    noted = mocker.patch('qiime2_its.itsxpress_wrapper.steplog.command')
+    itsxpress_wrapper.trim_single('in.qza', 'out.qza', 'ITS2', 'Fungi', threads=2)
+    noted.assert_called_once_with(mock_run.call_args.args[0])

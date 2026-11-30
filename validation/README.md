@@ -21,7 +21,7 @@ covering:
   group-significance, genus-level collapse, sample-classifier, `report.pdf`), including a
   deliberately near-empty sample among otherwise-real ones
 - resuming that run: the same command again runs no step, a changed `--max-rarefaction-depth` only
-  the rarefaction plot
+  the rarefaction plot and the report's rarefaction curve
 
 See `data/SOURCES.md` for where the bundled data comes from and its licensing.
 
@@ -48,7 +48,8 @@ file).
 The script exits non-zero on the first failure (`set -euo pipefail`), and a clean exit means more
 than "nothing crashed": each step's *output* is checked too -- one taxonomy line per reference
 sequence for both trainers; a non-empty `report.pdf` and `run_metadata.json` and every ASV classified as fungal (kingdom + phylum -- the bundled reads are unrelated to the toy classifier's 4 species, so nothing deeper is asserted) for each pipeline scenario; alpha and beta group-significance
-results for the multi-sample scenario. (Exit codes alone let wrong output through twice -- see
+results, the tables the report is built from (`report_tables/`) and a step's log for the multi-sample
+scenario, and which steps a resumed run redoes. (Exit codes alone let wrong output through twice -- see
 `results/`.)
 
 ## `--with-unite` (heavy, opt-in)

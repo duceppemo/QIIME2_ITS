@@ -6,8 +6,11 @@ of being silently ignored.
 """
 import subprocess
 
+from qiime2_its import steplog
+
 
 def _run(cmd):
+    steplog.command(cmd)
     subprocess.run(cmd, check=True)
 
 
@@ -170,7 +173,11 @@ def phylogeny(repseqs_qza, align_repseqs_qza, masked_align_repseqs_qza, unrooted
     _run(cmd)
 
 
-def core_diversity(cpu, metadata_file, rooted_tree_qza, table_qza, output_folder, sampling_depth=1000):
+def core_diversity(cpu, metadata_file, rooted_tree_qza, table_qza, output_folder, sampling_depth=1000,
+                   random_seed=None):
+    """`random_seed` fixes which reads the rarefaction to `sampling_depth`
+    keeps, and with it every diversity metric; None leaves QIIME2 to draw
+    differently on every run."""
     cmd = ['qiime', 'diversity', 'core-metrics-phylogenetic',
            '--p-n-jobs-or-threads', str(cpu),
            '--p-sampling-depth', str(sampling_depth),
@@ -178,6 +185,8 @@ def core_diversity(cpu, metadata_file, rooted_tree_qza, table_qza, output_folder
            '--i-table', str(table_qza),
            '--m-metadata-file', str(metadata_file),
            '--output-dir', f'{output_folder}/core-metrics-results']
+    if random_seed is not None:
+        cmd += ['--p-random-seed', str(random_seed)]
     _run(cmd)
 
 
@@ -253,12 +262,13 @@ def relative_frequency(table_qza, output_qza):
     _run(cmd)
 
 
-def classify_samples(table_qza, metadata_file, column, output_dir, cv, n_estimators=100):
+def classify_samples(table_qza, metadata_file, column, output_dir, cv, n_estimators=100, random_state=None):
     """Train a random-forest classifier predicting `column` from `table_qza`.
 
     `cv` should be capped by the caller to what the smallest class in
     `column` can support (scikit-learn's stratified k-fold cross-validation
-    requires cv <= the smallest class size).
+    requires cv <= the smallest class size). `random_state` fixes the
+    train/test split and the forest; None leaves both random.
     """
     cmd = ['qiime', 'sample-classifier', 'classify-samples',
            '--i-table', str(table_qza),
@@ -267,7 +277,18 @@ def classify_samples(table_qza, metadata_file, column, output_dir, cv, n_estimat
            '--p-cv', str(cv),
            '--p-n-estimators', str(n_estimators),
            '--output-dir', str(output_dir)]
+    if random_state is not None:
+        cmd += ['--p-random-state', str(random_state)]
     _run(cmd)
+
+
+def has_option(action, option):
+    """Whether the installed `qiime <action...>` has `option` (e.g.
+    ['diversity', 'core-metrics-phylogenetic'], '--p-random-seed'), going by
+    its --help. For options this pipeline always passes but that older
+    QIIME2 releases don't have: better known before a run than hours in."""
+    result = subprocess.run(['qiime', *action, '--help'], capture_output=True, text=True)
+    return option in result.stdout
 
 
 def qiime_info():

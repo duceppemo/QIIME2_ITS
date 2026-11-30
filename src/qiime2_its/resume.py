@@ -15,9 +15,10 @@ A step that runs gets a new random token, and an input file's token is a hash
 of its content. So anything that changes -- a setting, an input file, the
 installed QIIME2 plugins -- makes exactly the steps downstream of it run
 again, and so does redoing a step for any other reason (its output was
-deleted, say): steps with a random component (rarefaction, the sample
-classifiers) don't reproduce the same output twice, so nothing computed from
-their previous output can be kept.
+deleted, say). A redone step is never assumed to reproduce its earlier
+output: every QIIME2 artifact is written with a new identity that whatever
+is computed from it records as its origin, and some steps are not
+deterministic at all. Nothing computed from the previous output is kept.
 
 To make a change invalidate a step that wouldn't otherwise notice it (its
 command line was fixed in a new release, say), add an entry to the `params`
@@ -25,22 +26,41 @@ it is declared with.
 
 The record lives in <output>/pipeline_state.json. Like report_data.py and
 provenance.py, nothing here touches QIIME2 or subprocess.
+
+Each step that runs also gets <output>/logs/<step>.log (see steplog.py): its
+complete output, and the error if it failed.
 """
 import hashlib
 import json
 import os
 import shutil
 import time
+import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
+from qiime2_its import steplog
+
 STATE_FILE = 'pipeline_state.json'
+LOG_FOLDER = 'logs'
 _STATE_FORMAT = 1
 
 EXECUTED = 'run'
 REUSED = 'reused'
+
+
+class StepFailed(Exception):
+    """A step's action raised: `step` failed, and `log_path` holds its
+    complete output. The error itself is `__cause__`."""
+
+    def __init__(self, step, log_path):
+        """`log_path` None: the step's output could not be logged."""
+        super().__init__(f'The "{step}" step failed.' +
+                         (f' Its complete output is in {log_path}' if log_path is not None else ''))
+        self.step = step
+        self.log_path = log_path
 
 # A file modified this shortly before it was hashed could be modified again
 # within the same timestamp tick without its recorded size and modification
@@ -155,9 +175,11 @@ class StepRunner:
         `enabled=False` declares a step this run was asked to skip
         (--skip-advanced-stats, --skip-report): `action()` is not run, and
         what an earlier run produced is kept if it is still current, deleted
-        if it is not. Skipping a step must neither throw away results that
-        are still valid -- hours of work, for some -- nor leave stale ones
-        in a folder the report is built from.
+        if it is not -- including what an attempt that failed or was
+        interrupted left behind, which no record vouches for. Skipping a
+        step must neither throw away results that are still valid (hours of
+        work, for some) nor leave stale ones in a folder the report is
+        built from.
 
         Whatever a previous run of this step left behind is deleted before
         `action()` runs, so a step never builds on its own stale output.
@@ -168,20 +190,20 @@ class StepRunner:
         why = self._why_rerun(record, key, always and enabled)
         if not enabled:
             self._tokens[name] = None
-            if record is None:
-                return False
-            if why is None:
+            if record is not None and why is None:
                 self._tokens[name] = record['token']
                 print(f'{description}: skipped by this run; kept from an earlier one, still valid.')
                 self._log.append(self._log_entry(name, REUSED, record))
                 return False
-            outputs_left = [output for output in record.get('outputs', []) if os.path.lexists(self._path(output))]
+            candidates = dict.fromkeys([*(record or {}).get('outputs', []), *self._expand(outputs)])
+            outputs_left = [output for output in candidates if os.path.lexists(self._path(output))]
             if outputs_left:
                 print(f'{description}: skipped by this run, and out of date -- removing '
                       f'{", ".join(outputs_left)}')
+            if record is not None:
+                self._forget(name)
+                self._remove_log(self._log_path(name))  # (with no record, it is the log of a failure: kept)
             self._remove(outputs_left)
-            del self._state['steps'][name]
-            self._save()
             return False
         if why is None:
             self._tokens[name] = record['token']
@@ -189,17 +211,14 @@ class StepRunner:
             self._log.append(self._log_entry(name, REUSED, record))
             return False
 
+        if record is not None:
+            self._forget(name)
         self._remove((record or {}).get('outputs', []))
         self._remove(self._expand(outputs))
-        if record is not None:
-            # Before, not after: once its outputs are gone (or half
-            # rewritten), nothing may still claim this step is complete.
-            del self._state['steps'][name]
-            self._save()
 
         print(f'{description}...' + (f' ({why})' if why else ''))
         started = time.monotonic()
-        action()
+        self._run_logged(name, description, action)
         record = {
             'key': key,
             'token': uuid.uuid4().hex,
@@ -213,6 +232,62 @@ class StepRunner:
         self._save()
         self._log.append(self._log_entry(name, EXECUTED, record))
         return True
+
+    def _forget(self, name):
+        """Drop a step's record, on disk too. Always before touching its
+        outputs: a run interrupted while a large folder is half deleted (or
+        half rewritten) must not leave a record that says it is complete."""
+        del self._state['steps'][name]
+        self._save()
+
+    @staticmethod
+    def _is_step_log(log_path):
+        """Whether a file in logs/ is one _run_logged() wrote, going by the
+        line it starts every log with."""
+        try:
+            with open(log_path, 'rb') as log:
+                first_line = log.readline(2000)
+        except OSError:
+            return False
+        return first_line.startswith(b'# ') and f'("{log_path.stem}" step), started '.encode() in first_line
+
+    @staticmethod
+    def _remove_log(log_path):
+        """A log that can't be removed (logs/ read-only, or not a folder) is
+        left: tidying up is never worth failing a run for."""
+        try:
+            log_path.unlink()
+        except OSError:
+            pass
+
+    def _log_path(self, name):
+        return self.output_folder / LOG_FOLDER / f'{name}.log'
+
+    def _run_logged(self, name, description, action):
+        """Run `action()` with everything it prints copied to the step's log
+        file, the error included if it fails: QIIME2's own explanation of a
+        failure is otherwise only ever on a terminal. A failure is raised as
+        StepFailed, which says where that log is."""
+        log_path = self._log_path(name)
+        started = time.monotonic()
+
+        def took():
+            return f'{round(time.monotonic() - started, 1)} s'
+        try:
+            with steplog.tee_output(log_path):
+                steplog.note(f'# {description} ("{name}" step), started '
+                             f'{datetime.now().astimezone().isoformat(timespec="seconds")} '
+                             f'with qiime2-its {self._version}')
+                action()
+        except Exception as error:
+            # Appended once the copying has stopped, so that it comes after
+            # the output it is about.
+            steplog.append(log_path, f'# FAILED after {took()}:\n{traceback.format_exc()}')
+            raise StepFailed(name, log_path if log_path.exists() else None) from error
+        except BaseException:  # Ctrl-C, a kill: stopped, which is not the step failing
+            steplog.append(log_path, f'# INTERRUPTED after {took()}')
+            raise
+        steplog.append(log_path, f'# finished in {took()}')
 
     def _why_rerun(self, record, key, always):
         """None if the step's record is current; otherwise why it has to
@@ -238,7 +313,7 @@ class StepRunner:
         Call once every step but those named in `keep` has been declared.
         """
         claimed = {output for name in self._tokens if name in self._state['steps']
-                   for output in self._state['steps'][name]['outputs']}
+                   for output in self._state['steps'][name].get('outputs', [])}
         orphans = [name for name in self._state['steps'] if name not in self._tokens and name not in keep]
         for name in orphans:
             outputs = [output for output in self._state['steps'][name].get('outputs', [])
@@ -246,10 +321,14 @@ class StepRunner:
             if any(os.path.lexists(self._path(output)) for output in outputs):
                 print(f'Removing the outputs of the "{name}" step, which is not part of this run: '
                       f'{", ".join(outputs)}')
+            self._forget(name)
             self._remove(outputs)
-            del self._state['steps'][name]
-        if orphans:
-            self._save()
+        # ...and the logs of steps this run doesn't have, including those
+        # that only ever failed and so never had a record to begin with.
+        # Step logs only: someone's `> out/logs/run.log 2>&1` is theirs.
+        for log_path in (self.output_folder / LOG_FOLDER).glob('*.log'):
+            if log_path.stem not in self._tokens and log_path.stem not in keep and self._is_step_log(log_path):
+                self._remove_log(log_path)
 
     def declared(self):
         """Every input and step declared so far, in order."""

@@ -30,7 +30,8 @@ To test the publish workflow without publishing, run it manually from the Action
 
 ```
 src/qiime2_its/
-  cli/                  pipeline.py, fastq_rc.py, train_unite.py, train_ncbi.py, train_fasta.py
+  cli/                  pipeline.py (Settings: what a run is configured with; Pipeline: runs it),
+                        fastq_rc.py, train_unite.py, train_ncbi.py, train_fasta.py
   fastq_utils.py         fastq listing/parsing/cleaning (pure Python)
   env_checks.py           conda-env/CPU/executable sanity checks
   qiime_wrapper.py         `qiime ...` subprocess command builders
@@ -42,8 +43,11 @@ src/qiime2_its/
   metadata_utils.py        QIIME2 metadata TSV parsing, column eligibility
   provenance.py            run-provenance/QA metadata (run_metadata.json)
   resume.py                which steps are already done and still valid (pipeline_state.json)
-  report_data.py           parses pipeline output (.qzv/.tsv) into plain data structures
-  report.py                assembles report.pdf from report_data.py's output
+  steplog.py               per-step log files (logs/<step>.log)
+  stats.py                 the report's tests and curves, from plain data (no QIIME2)
+  report_tables.py         writes/reads report_tables/*.tsv, the numbers behind the report
+  report_data.py           parses plain-text exports of QIIME2 artifacts into plain data structures
+  report.py                assembles report.pdf from report_tables.py's and report_data.py's output
   timing.py                compact elapsed-time formatting ("1d2h3m4s")
 tests/                    unit tests, one file per module above
 validation/                real-data end-to-end validation (see Validation-Suite)

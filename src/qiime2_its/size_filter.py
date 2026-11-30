@@ -1,7 +1,11 @@
 """Read-length filtering via BBDuk (BBTools)."""
+import shlex
 import subprocess
+import sys
 from concurrent import futures
 from pathlib import Path
+
+from qiime2_its import steplog
 
 
 def bbduk_version():
@@ -18,6 +22,24 @@ def bbduk_version():
     return result.stderr
 
 
+def _run_bbduk(cmd):
+    """BBDuk's own report (a dozen lines per sample) goes to the step's log
+    file rather than the terminal -- and, unlike when it was simply
+    discarded, is shown if BBDuk fails.
+
+    Command and report in one piece: several samples are filtered at once
+    (see the *_parallel() functions), and written separately their lines
+    would interleave in the log with no telling whose is whose."""
+    # errors='replace': whatever BBDuk prints, reading it must not be what fails.
+    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    report = f'$ {shlex.join(str(part) for part in cmd)}\n{result.stdout}'.rstrip()
+    if result.returncode:
+        print(report, file=sys.stderr)  # which, during a step, is logged too
+    else:
+        steplog.note(report)
+    result.check_returncode()
+
+
 def size_select_se(fastq_in, out_folder, min_len, max_len, threads):
     out_path = Path(out_folder) / Path(fastq_in).name
     cmd = ['bbduk.sh', 'overwrite=t',
@@ -27,7 +49,7 @@ def size_select_se(fastq_in, out_folder, min_len, max_len, threads):
     if max_len > 0:
         cmd.append(f'maxlength={max_len}')
     cmd.append(f'threads={threads}')
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    _run_bbduk(cmd)
 
 
 def size_select_pe(fastq_r1, fastq_r2, out_folder, min_len, max_len, threads):
@@ -41,7 +63,7 @@ def size_select_pe(fastq_r1, fastq_r2, out_folder, min_len, max_len, threads):
     if max_len > 0:
         cmd.append(f'maxlength={max_len}')
     cmd.append(f'threads={threads}')
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    _run_bbduk(cmd)
 
 
 def size_select_se_parallel(fastq_list, out_folder, min_len, max_len, cpu, parallel):

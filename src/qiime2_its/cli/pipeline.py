@@ -10,14 +10,19 @@ import argparse
 import getpass
 import os
 import platform
+import signal
 import socket
 import subprocess
 import sys
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 from qiime2_its import (biom_utils, env_checks, fastq_utils, itsxpress_wrapper, metadata_utils, provenance,
-                         qiime_wrapper, report, report_data, resume, size_filter, taxonomy)
+                         qiime_wrapper, report, report_data, report_tables, resume, size_filter, taxonomy)
 from qiime2_its._version import __version__
 from qiime2_its.itsxpress_wrapper import TAXA_CODES
 
@@ -27,58 +32,111 @@ from qiime2_its.itsxpress_wrapper import TAXA_CODES
 _safe_filename_component = metadata_utils.safe_filename_component
 
 
+# What scikit-learn (the sample classifiers) accepts as a seed; QIIME2's
+# rarefaction and numpy take more. One out of range would only be refused
+# hours into a run -- and, the classifiers being best-effort, as one
+# "Skipping classifier" line per column rather than as an error.
+_MAX_SEED = 2**32 - 1
+
+
+@dataclass(frozen=True)
+class Settings:
+    """What one run is configured with: plain values, derived from the
+    command line once (from_args()) and never changed afterwards. Building
+    one has no side effects -- nothing is written or run -- so a Pipeline
+    can be set up, inspected and tested without running it.
+    """
+    input_folder: Path
+    output_folder: Path
+    metadata_file: str
+    classifier: str
+    paired: bool  # False: single-end
+    cpu: int
+    parallel: int
+    reverse_complement: bool
+    min_len: int
+    max_len: int
+    region: Optional[str]  # 'ITS1'/'ITS2' to extract with ITSxpress, or None
+    taxa: str
+    # DADA2 denoising. Defaults match qiime2's own (Illumina-tuned)
+    # defaults; single-end/IonTorrent users typically want a higher
+    # --max-ee (noisier reads) and --allow-one-off (homopolymer indels
+    # otherwise get miscalled as one-off bimeras).
+    max_ee: float
+    max_ee_r: float
+    trunc_q: int
+    pooling_method: str
+    chimera_method: str
+    min_fold_parent_over_abundance: float
+    allow_one_off: bool
+    n_reads_learn: int
+    sampling_depth: int
+    max_rarefaction_depth: int
+    seed: int
+    skip_advanced_stats: bool
+    skip_report: bool
+    report_column: Optional[str]
+    restart: bool
+    qiime2_env: Optional[str]  # -q, if given: only compared with the active environment
+    # Every argument as parsed, for run_metadata.json. Not part of what
+    # makes two Settings equal (it holds nothing the fields above don't).
+    cli_args: dict = field(compare=False)
+
+    @classmethod
+    def from_args(cls, args):
+        """From build_parser()'s parsed arguments."""
+        if args.se == args.pe:
+            raise ValueError('You must state if reads are single-end or paired-end ("-se" or "-pe").')
+        if args.extract_its1 and args.extract_its2:
+            raise ValueError('You cannot choose both ITS1 and ITS2 for the same analysis.')
+        if not 0 <= args.seed <= _MAX_SEED:
+            raise ValueError(f'--seed must be between 0 and {_MAX_SEED}, not {args.seed}.')
+        cpu = env_checks.clamp_cpu(args.threads)
+        return cls(
+            input_folder=Path(args.input),
+            output_folder=Path(args.output),
+            metadata_file=args.metadata,
+            classifier=args.classifier,
+            paired=bool(args.pe),
+            cpu=cpu,
+            parallel=env_checks.clamp_parallel(args.parallel_processes, cpu),
+            reverse_complement=args.reverse_complement,
+            min_len=args.min_len,
+            max_len=args.max_len,
+            region='ITS1' if args.extract_its1 else 'ITS2' if args.extract_its2 else None,
+            taxa=args.taxa,
+            max_ee=args.max_ee,
+            max_ee_r=args.max_ee_r if args.max_ee_r is not None else args.max_ee,
+            trunc_q=args.trunc_q,
+            pooling_method=args.pooling_method,
+            chimera_method=args.chimera_method,
+            min_fold_parent_over_abundance=args.min_fold_parent_over_abundance,
+            allow_one_off=args.allow_one_off,
+            n_reads_learn=args.n_reads_learn,
+            sampling_depth=args.sampling_depth,
+            max_rarefaction_depth=args.max_rarefaction_depth,
+            seed=args.seed,
+            skip_advanced_stats=args.skip_advanced_stats,
+            skip_report=args.skip_report,
+            report_column=args.report_metadata_column,
+            restart=args.restart,
+            qiime2_env=args.qiime2,
+            cli_args=dict(vars(args)),
+        )
+
+
 class Pipeline:
-    def __init__(self, args):
-        self.start_time = datetime.now().astimezone()
-        self.cli_args = vars(args)
+    """Runs the pipeline `settings` describe. Constructing one does nothing;
+    run() does everything."""
 
-        self.input_folder = Path(args.input)
-        self.qiime2_classifier = args.classifier
-        self.metadata_file = args.metadata
-
-        self.single = args.se
-        self.paired = args.pe
-
-        self.output_folder = Path(args.output)
-
-        self.cpu = env_checks.clamp_cpu(args.threads)
-        self.parallel = env_checks.clamp_parallel(args.parallel_processes, self.cpu)
-
-        self.qiime2_env = args.qiime2
-
-        self.reverse_complement = args.reverse_complement
-        self.min_len = args.min_len
-        self.max_len = args.max_len
-
-        self.its1 = args.extract_its1
-        self.its2 = args.extract_its2
-        self.taxa = args.taxa
-        self.region = 'ITS1' if self.its1 else 'ITS2' if self.its2 else None
-
-        # DADA2 denoising. Defaults match qiime2's own (Illumina-tuned)
-        # defaults; single-end/IonTorrent users typically want a higher
-        # --max-ee (noisier reads) and --allow-one-off (homopolymer indels
-        # otherwise get miscalled as one-off bimeras).
-        self.max_ee = args.max_ee
-        self.max_ee_r = args.max_ee_r if args.max_ee_r is not None else args.max_ee
-        self.trunc_q = args.trunc_q
-        self.pooling_method = args.pooling_method
-        self.chimera_method = args.chimera_method
-        self.min_fold_parent_over_abundance = args.min_fold_parent_over_abundance
-        self.allow_one_off = args.allow_one_off
-        self.n_reads_learn = args.n_reads_learn
-
-        # Diversity analysis
-        self.sampling_depth = args.sampling_depth
-        self.max_rarefaction_depth = args.max_rarefaction_depth
-
-        # Group-significance/taxonomy-collapse/classifier stats and the PDF report
-        self.skip_advanced_stats = args.skip_advanced_stats
-        self.skip_report = args.skip_report
-        self.report_column = args.report_metadata_column
-
-        self.restart = args.restart
-
+    def __init__(self, settings):
+        if not isinstance(settings, Settings):
+            # Pipeline(args) used to parse the arguments and run everything;
+            # quietly doing neither would look like a run that worked.
+            raise TypeError('Pipeline takes a Settings: Pipeline(Settings.from_args(args)).run()')
+        self.settings = settings
+        self.start_time = None
+        self.active_env = None
         self.fastq_list = []
         self.sample_dict = {}
         self.steps = None
@@ -87,35 +145,40 @@ class Pipeline:
         self._qiime_info_text = None
         self._bbduk_version_text = False  # None is an answer: not installed
 
-        self.run()
-
     def run(self):
-        self.fastq_list = fastq_utils.list_fastq(self.input_folder)
+        cfg = self.settings
+        self.start_time = datetime.now().astimezone()
+        self.fastq_list = fastq_utils.list_fastq(cfg.input_folder)
         self.checks()
-        self.output_folder.mkdir(parents=True, exist_ok=True)
-        out = self.output_folder
+        cfg.output_folder.mkdir(parents=True, exist_ok=True)
+        out = cfg.output_folder
 
         # The installed QIIME2 plugins are part of every step's identity: a
         # run resumed under another QIIME2 release redoes everything rather
         # than mix two releases' results under one provenance record.
         self.steps = steps = resume.StepRunner(
             out, __version__, environment=resume.combine(provenance.parse_qiime_info(self._qiime_info())),
-            restart=self.restart)
+            restart=cfg.restart)
         if steps.has_record:
             print(f'Resuming: {out} holds the results of an earlier run. Steps whose inputs and settings '
-                  f'are unchanged are kept' + (' -- except that --restart redoes them all.' if self.restart
+                  f'are unchanged are kept' + (' -- except that --restart redoes them all.' if cfg.restart
                                                else '; pass --restart to redo them all.'))
+        else:
+            # Once per output folder rather than on every run: it costs two
+            # `qiime --help` calls, slow next to a resumed run that has
+            # nothing left to do.
+            self._check_seed_options()
         self._declare_inputs()
 
         reads = 'fastq'
-        input_folder = self.input_folder
-        if self.reverse_complement:
+        input_folder = cfg.input_folder
+        if cfg.reverse_complement:
             rc_folder = out / 'rc_reads'
             original_fastq = self.fastq_list
 
             def reverse_complement():
                 rc_folder.mkdir(parents=True, exist_ok=True)
-                fastq_utils.rc_fastq_parallel(original_fastq, rc_folder, self.parallel)
+                fastq_utils.rc_fastq_parallel(original_fastq, rc_folder, cfg.parallel)
             steps.step('reverse_complement', 'Reverse complementing reads', reverse_complement,
                        needs=['fastq'], outputs=['rc_reads'])
             reads = 'reverse_complement'
@@ -140,32 +203,32 @@ class Pipeline:
         stats_qza = out / 'stats.qza'
         base_transition_stats_qza = out / 'base-transition-stats.qza'
         # Not -t/--threads: it changes how long DADA2 takes, not its result.
-        dada2_params = dict(trunc_q=self.trunc_q, pooling_method=self.pooling_method,
-                            chimera_method=self.chimera_method,
-                            min_fold_parent_over_abundance=self.min_fold_parent_over_abundance,
-                            allow_one_off=self.allow_one_off, n_reads_learn=self.n_reads_learn)
+        dada2_params = dict(trunc_q=cfg.trunc_q, pooling_method=cfg.pooling_method,
+                            chimera_method=cfg.chimera_method,
+                            min_fold_parent_over_abundance=cfg.min_fold_parent_over_abundance,
+                            allow_one_off=cfg.allow_one_off, n_reads_learn=cfg.n_reads_learn)
 
         def dada2():
-            if self.paired:
+            if cfg.paired:
                 qiime_wrapper.dada2_denoise_paired(
                     demux_qza, repseq_qza, table_qza, stats_qza, base_transition_stats_qza,
-                    n_threads=self.cpu, max_ee_f=self.max_ee, max_ee_r=self.max_ee_r, **dada2_params)
+                    n_threads=cfg.cpu, max_ee_f=cfg.max_ee, max_ee_r=cfg.max_ee_r, **dada2_params)
             else:
                 qiime_wrapper.dada2_denoise_single(
                     demux_qza, repseq_qza, table_qza, stats_qza, base_transition_stats_qza,
-                    n_threads=self.cpu, max_ee=self.max_ee, **dada2_params)
+                    n_threads=cfg.cpu, max_ee=cfg.max_ee, **dada2_params)
             qiime_wrapper.metadata_tabulate(stats_qza, out / 'stats.qzv')
         steps.step('dada2', 'Denoising data with DADA2', dada2, needs=['import'],
                    outputs=['rep-seqs.qza', 'table.qza', 'stats.qza', 'base-transition-stats.qza', 'stats.qzv'],
-                   params=dict(dada2_params, paired=self.paired, max_ee=self.max_ee,
-                               max_ee_r=self.max_ee_r if self.paired else None))
+                   params=dict(dada2_params, paired=cfg.paired, max_ee=cfg.max_ee,
+                               max_ee_r=cfg.max_ee_r if cfg.paired else None))
 
         biom_folder = out / 'biom_table'
         steps.step('export_biom', 'Exporting BIOM table', lambda: qiime_wrapper.export(table_qza, biom_folder),
                    needs=['dada2'], outputs=['biom_table/feature-table.biom'])
 
         steps.step('table_summary', 'Summarizing feature table',
-                   lambda: qiime_wrapper.sample_summarize(self.metadata_file, table_qza, out / 'table.qzv',
+                   lambda: qiime_wrapper.sample_summarize(cfg.metadata_file, table_qza, out / 'table.qzv',
                                                           out / 'feature-frequencies.qza',
                                                           out / 'sample-frequencies.qza'),
                    needs=['dada2', 'metadata'],
@@ -185,10 +248,10 @@ class Pipeline:
         rooted_qza = out / 'rooted-tree.qza'
 
         def phylogeny():
-            # n_threads/n_jobs=self.cpu: both steps used to grab every core on
+            # n_threads/n_jobs=cfg.cpu: both steps used to grab every core on
             # the machine ('auto' / 0) no matter what -t/--threads asked for.
             qiime_wrapper.phylogeny(repseq_qza, aligned_qza, masked_qza, unrooted_qza, rooted_qza,
-                                    n_threads=self.cpu)
+                                    n_threads=cfg.cpu)
             qiime_wrapper.export(unrooted_qza, out)
         steps.step('phylogeny', 'Aligning representative sequences and building phylogenetic tree', phylogeny,
                    needs=['dada2'],
@@ -196,22 +259,23 @@ class Pipeline:
                             'rooted-tree.qza', 'tree.nwk'])
 
         steps.step('core_diversity', 'Analyzing alpha and beta diversity',
-                   lambda: qiime_wrapper.core_diversity(self.cpu, self.metadata_file, rooted_qza, table_qza, out,
-                                                        sampling_depth=self.sampling_depth),
+                   lambda: qiime_wrapper.core_diversity(cfg.cpu, cfg.metadata_file, rooted_qza, table_qza, out,
+                                                        sampling_depth=cfg.sampling_depth,
+                                                        random_seed=cfg.seed),
                    needs=['phylogeny', 'dada2', 'metadata'], outputs=['core-metrics-results'],
-                   params={'sampling_depth': self.sampling_depth})
+                   params={'sampling_depth': cfg.sampling_depth, 'seed': cfg.seed})
 
         steps.step('rarefaction', 'Creating rarefaction plot',
-                   lambda: qiime_wrapper.rarefaction(self.metadata_file, rooted_qza, table_qza,
+                   lambda: qiime_wrapper.rarefaction(cfg.metadata_file, rooted_qza, table_qza,
                                                      out / 'alpha-rarefaction.qzv',
-                                                     max_depth=self.max_rarefaction_depth),
+                                                     max_depth=cfg.max_rarefaction_depth),
                    needs=['phylogeny', 'dada2', 'metadata'], outputs=['alpha-rarefaction.qzv'],
-                   params={'max_depth': self.max_rarefaction_depth})
+                   params={'max_depth': cfg.max_rarefaction_depth})
 
         taxonomy_qza = out / 'taxonomy.qza'
 
         def classify():
-            qiime_wrapper.classify(self.qiime2_classifier, repseq_qza, taxonomy_qza, n_jobs=self.cpu)
+            qiime_wrapper.classify(cfg.classifier, repseq_qza, taxonomy_qza, n_jobs=cfg.cpu)
             qiime_wrapper.metadata_tabulate(taxonomy_qza, out / 'taxonomy.qzv')
         steps.step('taxonomy', 'Assigning taxonomy to representative sequences', classify,
                    needs=['dada2', 'classifier'], outputs=['taxonomy.qza', 'taxonomy.qzv'])
@@ -230,9 +294,17 @@ class Pipeline:
                             'biom_table/table-with-taxonomy.biom.tsv'])
 
         steps.step('barplot', 'Creating bar plot of sample composition',
-                   lambda: qiime_wrapper.taxa_barplot(table_qza, taxonomy_qza, self.metadata_file,
+                   lambda: qiime_wrapper.taxa_barplot(table_qza, taxonomy_qza, cfg.metadata_file,
                                                       out / 'taxa-bar-plots.qzv'),
                    needs=['dada2', 'taxonomy', 'metadata'], outputs=['taxa-bar-plots.qzv'])
+
+        # The report's rarefaction curve. Not read out of alpha-rarefaction.qzv
+        # above (a visualization's internals are no stable interface) but
+        # computed from the feature table -- see stats.expected_observed_features().
+        steps.step('rarefaction_table', 'Computing rarefaction curves for the report',
+                   lambda: report_tables.write_rarefaction_table(out, cfg.max_rarefaction_depth),
+                   needs=['taxonomy_biom'], outputs=[f'{report_tables.FOLDER}/{report_tables.RAREFACTION}'],
+                   params={'max_depth': cfg.max_rarefaction_depth})
 
         steps.step('export_frequencies', 'Exporting sample read-frequency table',
                    lambda: qiime_wrapper.export(out / 'sample-frequencies.qza', out / 'sample_frequencies'),
@@ -254,10 +326,10 @@ class Pipeline:
         # differently. It needs every step, so that with --skip-report an
         # earlier run's report.pdf only survives if nothing has changed since.
         steps.step('report', 'Building PDF report',
-                   lambda: report.build_report(out, self.metadata_file, self.report_column),
-                   needs=steps.declared(), outputs=['report.pdf'], params={'report_column': self.report_column},
-                   always=True, enabled=not self.skip_report)
-        if not self.skip_report:
+                   lambda: report.build_report(out, cfg.metadata_file, cfg.report_column),
+                   needs=steps.declared(), outputs=['report.pdf'], params={'report_column': cfg.report_column},
+                   always=True, enabled=not cfg.skip_report)
+        if not cfg.skip_report:
             print(f'Report written to {out / "report.pdf"}')
 
         print('DONE!')
@@ -272,20 +344,37 @@ class Pipeline:
             self._bbduk_version_text = size_filter.bbduk_version()
         return self._bbduk_version_text
 
+    @staticmethod
+    def _check_seed_options():
+        """--seed is passed to two QIIME2 actions, which older releases
+        don't accept it for. Found out here rather than at core diversity,
+        after DADA2 has run for hours -- or, for the sample classifiers,
+        never: they are best-effort, and would each be "skipped"."""
+        needed = [(['diversity', 'core-metrics-phylogenetic'], '--p-random-seed'),
+                  (['sample-classifier', 'classify-samples'], '--p-random-state')]
+        with ThreadPoolExecutor(max_workers=len(needed)) as executor:
+            found = list(executor.map(lambda need: qiime_wrapper.has_option(*need), needed))
+        missing = [f'"qiime {" ".join(action)}" has no {option}' for (action, option), ok in zip(needed, found)
+                   if not ok]
+        if missing:
+            raise ValueError('This QIIME2 environment is too old for --seed: ' + '; '.join(missing) +
+                             '. Update QIIME2 (2026.7 has both).')
+
     def _declare_inputs(self):
         """The run's three inputs, by content: a file that was only moved,
         copied or touched is the same input, and an edited one is not,
         whatever its name and date say."""
+        cfg = self.settings
         print('Checking input files against what was already processed...' if self.steps.has_record
               else 'Fingerprinting input files...')
-        digests = self.steps.file_digests([*self.fastq_list, self.metadata_file, self.qiime2_classifier],
-                                          workers=self.cpu)
+        digests = self.steps.file_digests([*self.fastq_list, cfg.metadata_file, cfg.classifier],
+                                          workers=cfg.cpu)
         # With their path inside the input folder: the sample ID and read
         # direction are in the file name.
         self.steps.add_input('fastq', resume.combine(sorted(
-            (os.path.relpath(fq, self.input_folder), digests[fq]) for fq in self.fastq_list)))
-        self.steps.add_input('metadata', digests[self.metadata_file])
-        self.steps.add_input('classifier', digests[self.qiime2_classifier])
+            (os.path.relpath(fq, cfg.input_folder), digests[fq]) for fq in self.fastq_list)))
+        self.steps.add_input('metadata', digests[cfg.metadata_file])
+        self.steps.add_input('classifier', digests[cfg.classifier])
 
     def _run_advanced_stats(self, table_qza, taxonomy_qza):
         """Diversity group-significance tests, a genus-level composition
@@ -298,11 +387,13 @@ class Pipeline:
         that is what lets an earlier run's results be kept if they are still
         valid, and removed if they are not (see resume.StepRunner.step()).
         """
+        cfg = self.settings
         steps = self.steps
-        enabled = not self.skip_advanced_stats
-        out = self.output_folder
+        enabled = not cfg.skip_advanced_stats
+        out = cfg.output_folder
         core_metrics_dir = out / 'core-metrics-results'
-        metrics = ('bray_curtis', 'unweighted_unifrac')
+        metrics = report_tables.BETA_METRICS
+        tables = report_tables.FOLDER
 
         def final_sample_ids():
             # Read when a step runs, not here: the export it comes from is
@@ -313,21 +404,57 @@ class Pipeline:
             return metadata_utils.final_sample_ids(sample_frequencies, self.sample_dict)
 
         def eligible_columns():
-            return metadata_utils.eligible_categorical_columns(self.metadata_file, final_sample_ids())
+            return metadata_utils.eligible_categorical_columns(cfg.metadata_file, final_sample_ids())
 
         def alpha_group_significance():
-            if not metadata_utils.has_alpha_group_significance_column(self.metadata_file, final_sample_ids()):
+            if not metadata_utils.has_alpha_group_significance_column(cfg.metadata_file, final_sample_ids()):
                 print('Skipping alpha diversity group significance: no metadata column has both a '
                       'repeated and a varying value.')
                 return
-            for metric in ('faith_pd', 'observed_features', 'shannon', 'evenness'):
+            for metric in report_tables.ALPHA_METRICS:
                 alpha_qza = core_metrics_dir / f'{metric}_vector.qza'
                 if alpha_qza.exists():
-                    qiime_wrapper.alpha_group_significance(
-                        alpha_qza, self.metadata_file, out / f'alpha-group-significance-{metric}.qzv')
+                    # Best-effort, like the beta tests and the classifiers
+                    # below. The check above counts every sample with reads;
+                    # QIIME2 only those at or above the sampling depth, and
+                    # refuses the whole metadata file if no column is left
+                    # to test among them. That must not end a run for a
+                    # visualization the report doesn't even read.
+                    try:
+                        qiime_wrapper.alpha_group_significance(
+                            alpha_qza, cfg.metadata_file, out / f'alpha-group-significance-{metric}.qzv')
+                    except subprocess.CalledProcessError:
+                        print(f'\tSkipping {metric} group significance: the test failed '
+                              f'(see the QIIME2 error above).')
         steps.step('alpha_group_significance', 'Testing alpha diversity group significance',
                    alpha_group_significance, needs=['core_diversity', 'metadata', 'export_frequencies'],
                    outputs=['alpha-group-significance-*.qzv'], enabled=enabled)
+
+        # The two QIIME2 visualizations above and below are for people: the
+        # report's own tests are computed from the exported artifacts
+        # (stats.py), into the report_tables/ steps that follow.
+        #
+        # (These exports, like export_ordinations' below, land inside
+        # core-metrics-results/: a redone core_diversity deletes them along
+        # with its own output while their steps' records still stand. Sound
+        # only because both steps need core_diversity, whose new token then
+        # makes those records out of date.)
+        def export_alpha_vectors():
+            for metric in report_tables.ALPHA_METRICS:
+                alpha_qza = core_metrics_dir / f'{metric}_vector.qza'
+                if alpha_qza.exists():
+                    qiime_wrapper.export(alpha_qza, core_metrics_dir / f'{metric}_vector_export')
+        steps.step('export_alpha_vectors', 'Exporting alpha diversity values', export_alpha_vectors,
+                   needs=['core_diversity'],
+                   outputs=[f'core-metrics-results/{metric}_vector_export' for metric in report_tables.ALPHA_METRICS],
+                   enabled=enabled)
+
+        steps.step('alpha_tables', 'Computing alpha diversity group significance for the report',
+                   lambda: report_tables.write_alpha_tables(out, cfg.metadata_file),
+                   needs=['export_alpha_vectors', 'metadata'],
+                   outputs=[f'{tables}/{report_tables.ALPHA_DIVERSITY}',
+                            f'{tables}/{report_tables.ALPHA_GROUP_SIGNIFICANCE}'],
+                   enabled=enabled)
 
         def beta_group_significance():
             for column in eligible_columns():
@@ -342,7 +469,7 @@ class Pipeline:
                         # refuses must not abort a run this far in.
                         try:
                             qiime_wrapper.beta_group_significance(
-                                distance_qza, self.metadata_file, column,  # raw name -- must match the metadata file
+                                distance_qza, cfg.metadata_file, column,  # raw name -- must match the metadata file
                                 out / f'beta-group-significance-{safe_column}-{metric}.qzv')
                         except subprocess.CalledProcessError:
                             print(f'\tSkipping {metric} group significance for "{column}": the test failed '
@@ -363,6 +490,13 @@ class Pipeline:
                             for metric in metrics for folder in ('pcoa_export', 'distance_export')],
                    enabled=enabled)
 
+        # After the export just above: PERMANOVA reads the distance matrices.
+        steps.step('beta_table', 'Computing beta diversity group significance for the report',
+                   lambda: report_tables.write_beta_table(out, cfg.metadata_file, eligible_columns(), cfg.seed),
+                   needs=['export_ordinations', 'metadata', 'export_frequencies'],
+                   outputs=[f'{tables}/{report_tables.BETA_GROUP_SIGNIFICANCE}'],
+                   params={'seed': cfg.seed, 'permutations': report_tables.PERMUTATIONS}, enabled=enabled)
+
         def taxa_collapse():
             # Genus (level 6) if the classifier resolved that deep for enough of
             # this dataset; qiime taxa collapse otherwise fails outright if the
@@ -382,21 +516,31 @@ class Pipeline:
 
         def sample_classifiers():
             sample_ids = final_sample_ids()
-            for column in metadata_utils.eligible_categorical_columns(self.metadata_file, sample_ids):
-                class_sizes = metadata_utils.class_sizes(self.metadata_file, column, sample_ids)
+            for column in metadata_utils.eligible_categorical_columns(cfg.metadata_file, sample_ids):
+                class_sizes = metadata_utils.class_sizes(cfg.metadata_file, column, sample_ids)
                 smallest_class = min(class_sizes.values())
                 if smallest_class < 2:
                     print(f'\tSkipping classifier for "{column}": at least one class has fewer than 2 samples.')
                     continue
                 classifier_dir = out / f'sample-classifier-{_safe_filename_component(column)}'
                 try:
-                    qiime_wrapper.classify_samples(table_qza, self.metadata_file, column, classifier_dir,
-                                                   cv=min(5, smallest_class))
+                    qiime_wrapper.classify_samples(table_qza, cfg.metadata_file, column, classifier_dir,
+                                                   cv=min(5, smallest_class), random_state=cfg.seed)
+                    # What the report's accuracy table is computed from.
+                    qiime_wrapper.export(classifier_dir / 'predictions.qza', classifier_dir / 'predictions_export')
+                    qiime_wrapper.export(classifier_dir / 'test_targets.qza',
+                                         classifier_dir / 'test_targets_export')
                 except subprocess.CalledProcessError:
-                    print(f'\tSkipping classifier for "{column}": training failed (see the QIIME2 error above).')
+                    print(f'\tSkipping classifier for "{column}": training it, or exporting its results, '
+                          f'failed (see the QIIME2 error above).')
         steps.step('sample_classifiers', 'Training sample classifiers for eligible metadata columns',
                    sample_classifiers, needs=['dada2', 'metadata', 'export_frequencies'],
-                   outputs=['sample-classifier-*'], enabled=enabled)
+                   outputs=['sample-classifier-*'], params={'seed': cfg.seed}, enabled=enabled)
+
+        steps.step('classifier_table', 'Computing sample classifier accuracy for the report',
+                   lambda: report_tables.write_classifier_table(out),
+                   needs=['sample_classifiers'], outputs=[f'{tables}/{report_tables.CLASSIFIER_ACCURACY}'],
+                   enabled=enabled)
 
     def _write_run_metadata(self):
         """Writes run_metadata.json: who ran this, when, with what exact
@@ -404,6 +548,7 @@ class Pipeline:
         for QA/audit purposes and for the PDF report's provenance pages.
         Written even with --skip-report, so it's available without one.
         """
+        cfg = self.settings
         run_metadata = provenance.build_run_metadata(
             qiime2_its_version=__version__,
             command_line=provenance.format_command_line(sys.argv),
@@ -415,18 +560,19 @@ class Pipeline:
             conda_env=self.active_env,
             qiime_info_text=self._qiime_info(),
             bbduk_version_text=self._bbduk_version(),
-            input_folder=self.input_folder,
-            metadata_file=self.metadata_file,
-            classifier_file=self.qiime2_classifier,
-            output_folder=self.output_folder,
+            input_folder=cfg.input_folder,
+            metadata_file=cfg.metadata_file,
+            classifier_file=cfg.classifier,
+            output_folder=cfg.output_folder,
             sample_dict=self.sample_dict,
-            parameters=self.cli_args,
+            parameters=cfg.cli_args,
             steps=self.steps.summary() if self.steps is not None else [],
         )
-        provenance.write_run_metadata(self.output_folder / 'run_metadata.json', run_metadata)
+        provenance.write_run_metadata(cfg.output_folder / 'run_metadata.json', run_metadata)
 
     def _import(self, fastq_folder, output_qza):
-        if self.paired:
+        cfg = self.settings
+        if cfg.paired:
             qiime_wrapper.import_fastq_pe(fastq_folder, output_qza)
         else:
             qiime_wrapper.import_fastq_se(fastq_folder, output_qza)
@@ -442,11 +588,12 @@ class Pipeline:
         exports, optionally cleans/size-filters, then re-imports the final
         reads as `demux_qza`.
         """
+        cfg = self.settings
         steps = self.steps
-        out = self.output_folder
-        layout = {'paired': bool(self.paired)}
-        extract_its = bool(self.its1 or self.its2)
-        size_filtering = self.min_len > 0 or self.max_len > 0
+        out = cfg.output_folder
+        layout = {'paired': bool(cfg.paired)}
+        extract_its = cfg.region is not None
+        size_filtering = cfg.min_len > 0 or cfg.max_len > 0
 
         if not (extract_its or size_filtering):
             steps.step('import', 'Importing data into QIIME2', lambda: self._import(input_folder, demux_qza),
@@ -462,13 +609,13 @@ class Pipeline:
             its_qza = out / 'its-demux-seqs.qza'
 
             def extract():
-                if self.paired:
-                    itsxpress_wrapper.trim_pair_unmerged(raw_qza, its_qza, self.region, self.taxa,
-                                                         threads=self.cpu)
+                if cfg.paired:
+                    itsxpress_wrapper.trim_pair_unmerged(raw_qza, its_qza, cfg.region, cfg.taxa,
+                                                         threads=cfg.cpu)
                 else:
-                    itsxpress_wrapper.trim_single(raw_qza, its_qza, self.region, self.taxa, threads=self.cpu)
+                    itsxpress_wrapper.trim_single(raw_qza, its_qza, cfg.region, cfg.taxa, threads=cfg.cpu)
             steps.step('extract_its', 'Extracting ITS region with ITSxpress', extract, needs=[current],
-                       outputs=['its-demux-seqs.qza'], params=dict(layout, region=self.region, taxa=self.taxa))
+                       outputs=['its-demux-seqs.qza'], params=dict(layout, region=cfg.region, taxa=cfg.taxa))
             current, current_qza = 'extract_its', its_qza
 
         export_folder = out / 'exported_reads'
@@ -481,11 +628,11 @@ class Pipeline:
             fastq_utils.strip_non_fastq_files(export_folder, exported_fastq)
             if extract_its:
                 print('\tChecking for empty entries...')
-                if self.single:
-                    fastq_utils.remove_empties_se_parallel(exported_fastq, self.parallel)
+                if not cfg.paired:
+                    fastq_utils.remove_empties_se_parallel(exported_fastq, cfg.parallel)
                 else:
                     fastq_utils.remove_empties_pe_parallel(fastq_utils.parse_fastq_list(exported_fastq),
-                                                           self.parallel)
+                                                           cfg.parallel)
         # One step, not three: the clean-up rewrites the exported files in
         # place, so it can only ever be redone together with the export.
         steps.step('export_reads', 'Exporting reads for post-processing', export_reads, needs=[current],
@@ -498,15 +645,15 @@ class Pipeline:
             def filter_by_size():
                 size_folder.mkdir(parents=True, exist_ok=True)
                 exported_fastq = fastq_utils.list_fastq(export_folder)
-                if self.single:
-                    size_filter.size_select_se_parallel(exported_fastq, size_folder, self.min_len, self.max_len,
-                                                        self.cpu, self.parallel)
+                if not cfg.paired:
+                    size_filter.size_select_se_parallel(exported_fastq, size_folder, cfg.min_len, cfg.max_len,
+                                                        cfg.cpu, cfg.parallel)
                 else:
                     size_filter.size_select_pe_parallel(fastq_utils.parse_fastq_list(exported_fastq), size_folder,
-                                                        self.min_len, self.max_len, self.cpu, self.parallel)
+                                                        cfg.min_len, cfg.max_len, cfg.cpu, cfg.parallel)
             steps.step('size_filter', 'Filtering reads based on size', filter_by_size, needs=[current],
                        outputs=['size_filtered'],
-                       params=dict(layout, min_len=self.min_len, max_len=self.max_len,
+                       params=dict(layout, min_len=cfg.min_len, max_len=cfg.max_len,
                                    bbmap=provenance.parse_bbduk_version(self._bbduk_version())))
             current, reimport_folder = 'size_filter', size_folder
 
@@ -515,9 +662,7 @@ class Pipeline:
                    needs=[current], outputs=['demux-seqs.qza'], params=layout)
 
     def checks(self):
-        if not (self.paired or self.single):
-            raise ValueError('You must state if reads are single-end or paired-end ("-se" or "-pe").')
-
+        cfg = self.settings
         if not self.fastq_list:
             raise ValueError('No fastq files found in the provided input folder.')
 
@@ -527,12 +672,12 @@ class Pipeline:
         # folder therefore breaks the import (it's created before importing),
         # and on a re-run its exported_reads/, rc_reads/ etc. would be
         # picked up as extra input samples.
-        input_resolved = self.input_folder.resolve()
-        output_resolved = self.output_folder.resolve()
+        input_resolved = cfg.input_folder.resolve()
+        output_resolved = cfg.output_folder.resolve()
         if output_resolved == input_resolved or input_resolved in output_resolved.parents:
-            raise ValueError(f'The output folder ({self.output_folder}) must not be the input folder or inside '
-                             f'it ({self.input_folder}) -- choose an output folder elsewhere.')
-        if not self.reverse_complement:
+            raise ValueError(f'The output folder ({cfg.output_folder}) must not be the input folder or inside '
+                             f'it ({cfg.input_folder}) -- choose an output folder elsewhere.')
+        if not cfg.reverse_complement:
             # (-rc writes flat copies of every file to its own folder first,
             # so subfolders are fine there.)
             # Only the *folder* is resolved, never the file itself: an input
@@ -545,12 +690,12 @@ class Pipeline:
                 raise ValueError(
                     'QIIME2 imports fastq files from the top level of the input folder only, but these are in '
                     'subfolders: {}. Move (or symlink) every fastq file directly into {}.'.format(
-                        ', '.join(nested), self.input_folder))
+                        ', '.join(nested), cfg.input_folder))
 
         # Neither file is touched until after DADA2 (the metadata) or after
         # phylogeny + diversity (the classifier) -- a typo in either path
         # otherwise only surfaces hours into a real run.
-        for label, path in (('metadata', self.metadata_file), ('classifier', self.qiime2_classifier)):
+        for label, path in (('metadata', cfg.metadata_file), ('classifier', cfg.classifier)):
             if not Path(path).is_file():
                 raise ValueError(f'The {label} file does not exist: {path}')
 
@@ -564,7 +709,7 @@ class Pipeline:
                 'DADA2 cannot process an empty sample -- remove it from the input folder and from '
                 'the metadata file before running.'.format(', '.join(empty_samples)))
 
-        if self.paired:
+        if cfg.paired:
             # parse_fastq_list only inserts a file at index 0 (R1) or 1 (R2),
             # so a sample missing one mate silently produces a 1-element list
             # instead of a 2-element pair here -- caught explicitly now, with
@@ -581,21 +726,21 @@ class Pipeline:
         # Same reasoning as the file checks above: QIIME2 refuses a feature
         # table holding sample IDs absent from the metadata, but only once
         # `feature-table summarize` runs, i.e. after DADA2 has finished.
-        metadata_ids = set(metadata_utils.read_metadata_table(self.metadata_file))
+        metadata_ids = set(metadata_utils.read_metadata_table(cfg.metadata_file))
         missing_from_metadata = sorted(sample for sample in fastq_utils.parse_fastq_list(self.fastq_list)
                                         if sample not in metadata_ids)
         if missing_from_metadata:
             raise ValueError(
                 'The following sample(s) have fastq files but no row in the metadata file {}: {}. Sample '
                 'IDs are the part of each fastq file name before the first "_".'.format(
-                    self.metadata_file, ', '.join(missing_from_metadata)))
+                    cfg.metadata_file, ', '.join(missing_from_metadata)))
 
         # Per-column outputs are named after safe_filename_component(column);
         # two columns sharing one sanitized name ("Host Plant"/"Host_Plant")
         # would overwrite each other's results and be indistinguishable to
         # the report.
         by_safe_name = {}
-        for column in metadata_utils.parse_metadata_columns(self.metadata_file):
+        for column in metadata_utils.parse_metadata_columns(cfg.metadata_file):
             by_safe_name.setdefault(_safe_filename_component(column), []).append(column)
         collisions = [' / '.join(f'"{c}"' for c in cols) for cols in by_safe_name.values() if len(cols) > 1]
         if collisions:
@@ -604,20 +749,17 @@ class Pipeline:
                              'each: {}'.format('; '.join(collisions)))
 
         # Stashed on self (not just a local) so _write_run_metadata() records the
-        # environment the pipeline actually ran under, not self.qiime2_env's
+        # environment the pipeline actually ran under, not -q/--qiime2's
         # possibly-stale user-declared value -- the whole point of this check.
         self.active_env = env_checks.check_qiime2_env_active()
-        if self.qiime2_env != self.active_env:
-            print(f'Warning: -q/--qiime2 was "{self.qiime2_env}" but the active conda environment is '
+        if cfg.qiime2_env and cfg.qiime2_env != self.active_env:
+            print(f'Warning: -q/--qiime2 was "{cfg.qiime2_env}" but the active conda environment is '
                   f'"{self.active_env}" -- continuing with the active environment.')
 
-        if self.its1 and self.its2:
-            raise ValueError('You cannot choose both ITS1 and ITS2 for the same analysis.')
-
-        if (self.its1 or self.its2) and self.taxa not in TAXA_CODES:
+        if cfg.region and cfg.taxa not in TAXA_CODES:
             raise ValueError(f'--taxa must be one of: {", ".join(sorted(TAXA_CODES))}.')
 
-        if self.min_len > 0 or self.max_len > 0:
+        if cfg.min_len > 0 or cfg.max_len > 0:
             env_checks.check_executable(
                 'bbduk.sh', 'Install BBTools/BBMap into your QIIME2 environment, e.g. '
                             '"conda install -c bioconda -c conda-forge bbmap".')
@@ -626,7 +768,7 @@ class Pipeline:
             # anywhere (output folder or fastq filename) truncates that argument
             # at the "=" and BBDuk fails with a cryptic "Can't read file" error
             # deep inside a ThreadPoolExecutor worker, instead of a clear message.
-            bad_paths = sorted({str(p) for p in (self.output_folder, *self.fastq_list) if '=' in str(p)})
+            bad_paths = sorted({str(p) for p in (cfg.output_folder, *self.fastq_list) if '=' in str(p)})
             if bad_paths:
                 raise ValueError(
                     'BBDuk (used for --min-len/--max-len) parses its own arguments as key=value pairs, '
@@ -635,8 +777,10 @@ class Pipeline:
 
 def build_parser():
     parser = argparse.ArgumentParser(description='Run QIIME2 on ITS amplicon data using ITSxpress and DADA2')
-    parser.add_argument('-q', '--qiime2', metavar='rachis-qiime2-2026.7', required=True, type=str,
-                         help='Name of your QIIME2 conda environment. Mandatory.')
+    parser.add_argument('-q', '--qiime2', metavar='rachis-qiime2-2026.7', default=None, type=str,
+                         help='No longer needed: the pipeline runs in whichever QIIME2 conda environment is '
+                              'active, and records that one. Still accepted so that existing commands keep '
+                              'working; a name other than the active environment only prints a warning.')
     parser.add_argument('-i', '--input', metavar='/input_folder/', required=True, type=str,
                          help='Input folder where the fastq reads are located. Mandatory.')
     parser.add_argument('-o', '--output', metavar='/output_folder/', required=True, type=str,
@@ -658,6 +802,11 @@ def build_parser():
                          help='Minimum read length to keep. Default is 0 (no minimum).')
     parser.add_argument('--max-len', type=int, default=0,
                          help='Maximum read length to keep. Default is 0 (no maximum).')
+    parser.add_argument('--seed', metavar='42', type=int, default=42,
+                         help='Seed for everything random that the report shows: the rarefaction behind the '
+                              'diversity metrics, the sample classifiers, and the PERMANOVA permutations. '
+                              'The same command gives the same numbers; run with another seed to see how '
+                              'much a result depends on the draw. Default is 42.')
     parser.add_argument('--restart', action='store_true',
                          help='Redo every step. By default, running into an output folder that already holds '
                               'the results of an earlier run resumes it: steps whose inputs and settings have '
@@ -711,7 +860,8 @@ def build_parser():
                                  'reads than this are excluded. Default is 1000 -- lower this for small/'
                                  'pilot datasets.')
     diversity.add_argument('--max-rarefaction-depth', metavar='4000', type=int, default=4000,
-                            help='Maximum depth for the alpha-rarefaction plot. Default is 4000.')
+                            help='Maximum depth for the alpha-rarefaction plot and the report\'s '
+                                 'rarefaction curve. Default is 4000.')
 
     advanced = parser.add_argument_group(
         'Advanced stats and report',
@@ -727,7 +877,7 @@ def build_parser():
                            help='Categorical metadata column always shown in the PDF report\'s '
                                 'alpha/beta diversity plots, even if it is not itself statistically '
                                 'significant. Defaults to the first eligible (>=2 distinct values, '
-                                '>=2 samples each) categorical column. Any other eligible column '
+                                '>=2 samples in at least two of them) categorical column. Any other eligible column '
                                 'whose group-significance test comes back significant (p < 0.05) '
                                 'gets its own plots too, regardless of this choice -- it only sets '
                                 'the default. Group-significance tests and sample classification '
@@ -740,7 +890,36 @@ def build_parser():
 def main():
     parser = build_parser()
     args = parser.parse_args()
-    Pipeline(args)
+    # Redirected to a file or a pipe, Python holds its own messages back in
+    # a buffer while the tools it runs write straight through: a log then
+    # shows every step's output first and all of this program's lines last.
+    reconfigure = getattr(sys.stdout, 'reconfigure', None)  # no stdout at all when started with it closed
+    if reconfigure is not None:
+        reconfigure(line_buffering=True)
+    try:
+        Pipeline(Settings.from_args(args)).run()
+    except resume.StepFailed as failure:
+        cause = failure.__cause__
+        if isinstance(cause, subprocess.CalledProcessError):
+            # A tool's own account of its failure is just above, and in the
+            # log; a traceback through this program's wrappers adds nothing.
+            # Unless it was killed, which leaves no account at all.
+            tool = Path(str(cause.cmd[0] if isinstance(cause.cmd, (list, tuple)) else cause.cmd)).name
+            if cause.returncode < 0:
+                try:
+                    killer = signal.Signals(-cause.returncode).name
+                except ValueError:
+                    killer = f'signal {-cause.returncode}'
+                reason = (f'{tool} was killed by {killer}' +
+                          (' -- usually the system running out of memory' if killer == 'SIGKILL' else ''))
+            else:
+                reason = f'{tool} exited with status {cause.returncode}'
+        else:
+            traceback.print_exception(type(cause), cause, cause.__traceback__)
+            reason = type(cause).__name__
+        # Last, so that it is what's left on screen: where to look.
+        sys.exit(f'The "{failure.step}" step failed ({reason}).' +
+                 (f' Its complete output is in {failure.log_path}' if failure.log_path is not None else ''))
 
 
 if __name__ == '__main__':

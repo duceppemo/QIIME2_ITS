@@ -2,6 +2,8 @@
 import subprocess
 from pathlib import Path
 
+from qiime2_its import steplog
+
 TAXONOMY_HEADER = '#OTUID\ttaxonomy\tconfidence\n'
 
 
@@ -24,6 +26,7 @@ def add_metadata(input_biom, taxonomy_tsv, output_biom):
            '-i', str(input_biom),
            '--observation-metadata-fp', str(taxonomy_tsv),
            '-o', str(output_biom)]
+    steplog.command(cmd)
     subprocess.run(cmd, check=True)
 
 
@@ -34,4 +37,5 @@ def convert_to_tsv(input_biom, taxonomy_tsv, output_tsv):
            '-i', str(input_biom),
            '--observation-metadata-fp', str(taxonomy_tsv),
            '-o', str(output_tsv)]
+    steplog.command(cmd)
     subprocess.run(cmd, check=True)

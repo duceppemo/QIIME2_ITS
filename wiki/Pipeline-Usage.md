@@ -4,12 +4,12 @@ Don't forget to activate your QIIME2 environment first. See
 [Metadata and fastq naming requirements](Metadata-and-FASTQ-Requirements) before your first run.
 
 ```
-usage: qiime2-its [-h] -q rachis-qiime2-2026.7 -i /input_folder/ -o
+usage: qiime2-its [-h] [-q rachis-qiime2-2026.7] -i /input_folder/ -o
                   /output_folder/ -m qiime2_metadata.tsv -c
                   unite_classifier_qiime2.qza [-t 4] [-p 1] [-rc]
-                  [--min-len MIN_LEN] [--max-len MAX_LEN] [--restart]
-                  (-se | -pe) [--extract-its1 | --extract-its2] [--taxa Fungi]
-                  [--max-ee 2.0] [--max-ee-r 2.0] [--trunc-q 2]
+                  [--min-len MIN_LEN] [--max-len MAX_LEN] [--seed 42]
+                  [--restart] (-se | -pe) [--extract-its1 | --extract-its2]
+                  [--taxa Fungi] [--max-ee 2.0] [--max-ee-r 2.0] [--trunc-q 2]
                   [--pooling-method {independent,pseudo}]
                   [--chimera-method {consensus,none}]
                   [--min-fold-parent-over-abundance 1.0] [--allow-one-off]
@@ -23,7 +23,7 @@ usage: qiime2-its [-h] -q rachis-qiime2-2026.7 -i /input_folder/ -o
 
 | Flag | Description |
 |---|---|
-| `-q`, `--qiime2` | Name of your QIIME2 conda environment. Mandatory. |
+| `-q`, `--qiime2` | No longer needed. The pipeline runs in, and records, whichever QIIME2 conda environment is active. Still accepted so existing commands keep working; a name other than the active environment only prints a warning. |
 | `-i`, `--input` | Input folder with the fastq reads. Mandatory. |
 | `-o`, `--output` | Output folder for QIIME2 files. Mandatory. |
 | `-m`, `--metadata` | Validated QIIME2 metadata file. Mandatory. |
@@ -35,6 +35,7 @@ usage: qiime2-its [-h] -q rachis-qiime2-2026.7 -i /input_folder/ -o
 | `-se` / `-pe` | Single-end or paired-end. Exactly one required. |
 | `--extract-its1` / `--extract-its2` | Extract ITS1 or ITS2 with ITSxpress. At most one. Both optional — omit both to run the pipeline on a non-ITS marker (16S/18S/etc.) with a matching classifier, see [Building a classifier](Building-a-Classifier#other-databases-not-for-its). |
 | `--taxa` | Taxon for ITSxpress. Default `Fungi`. Full list: `qiime itsxpress trim-single --help`. |
+| `--seed` | Seed for everything random that the report shows — see [Reproducibility](#reproducibility---seed). Default 42. |
 | `--restart` | Redo every step instead of resuming — see [Resuming a run](#resuming-a-run). |
 
 ## Resuming a run
@@ -48,9 +49,10 @@ redone:
 |---|---|
 | Nothing | Nothing — only `run_metadata.json` and `report.pdf` are rewritten. |
 | `-t`, `-p`, `-q`, the path of an input, `--report-metadata-column` | Nothing: none of these change a result. |
-| `--max-rarefaction-depth` | The rarefaction plot. |
+| `--max-rarefaction-depth` | The rarefaction plot and the report's rarefaction curve. |
 | `--sampling-depth` | Core diversity, and the group-significance tests and ordination exports computed from it. |
-| The classifier | Taxonomy, the BIOM table with taxonomy, the bar plot, the genus-level table. |
+| `--seed` | Core diversity and what is computed from it, the sample classifiers, the report's PERMANOVA. |
+| The classifier | Taxonomy, the BIOM table with taxonomy, the bar plot, the genus-level table (and the report's rarefaction curve, which reads that BIOM table: a second's work). |
 | The metadata file | Everything that reads it: the feature-table summary, core diversity, rarefaction, the bar plot, group significance, sample classifiers. Not DADA2, the phylogeny or the taxonomy. |
 | A DADA2 option | DADA2 and everything after it; the import (and ITS extraction, size filtering) is kept. |
 | `--extract-its1/2`, `--taxa`, `--min-len`, `--max-len`, `-rc`, `-se`/`-pe` | From that step on. |
@@ -63,8 +65,8 @@ How it decides:
   that was only moved, copied or touched is unchanged; an edited one is not. (Files are hashed on
   the first run; later runs re-read only those whose size or modification time changed.)
 - **A step that is redone takes everything after it along**, even if those later steps' own settings
-  are unchanged. Rarefaction and the sample classifiers are random, so a redone step does not
-  reproduce the output the later ones were computed from.
+  are unchanged. A redone step is not assumed to reproduce its earlier output: QIIME2 gives every
+  artifact it writes a new identity, which whatever is computed from it records as its origin.
 - **A deleted output counts as not done.** Delete `taxonomy.qza` and the taxonomy, and what depends
   on it, is redone. This includes large intermediates (`raw-demux-seqs.qza`, `exported_reads/`, ...):
   delete them only once you no longer intend to resume.
@@ -75,8 +77,8 @@ How it decides:
     are deleted, since nothing will recompute them.
   - Intermediates of a step the new command no longer has at all are deleted: `its-demux-seqs.qza`
     and `exported_reads/` when ITS extraction is dropped, `size_filtered/`, `rc_reads/`.
-- **The report is rebuilt on every run**, including after upgrading `qiime2-its`; upgrading does not
-  redo any other step.
+- **The report is rebuilt on every run**, including after upgrading `qiime2-its`. Upgrading by itself
+  redoes no other step, unless a release changed how one is run (its notes then say so).
 
 Each step prints either `...` when it runs (with the reason, if it is being redone) or
 `already done, kept.` The record is `<output>/pipeline_state.json`; `--restart` ignores it and redoes
@@ -85,6 +87,37 @@ such record: the first run into it redoes every step.
 
 A resumed run's `run_metadata.json` and report say so: see
 [QA / provenance](Advanced-Stats-and-Report#qa--provenance).
+
+## Reproducibility: `--seed`
+
+Three things in the pipeline are random: the rarefaction to `--sampling-depth` that every diversity
+metric is computed from, the sample classifiers (train/test split and random forest), and the
+permutations behind PERMANOVA's p-values. All three take `--seed` (default 42), so the same command
+on the same data gives the same diversity values, test results and classifier accuracies again —
+checked by redoing those steps and comparing the report's tables byte for byte. Run again with
+another seed to see how much a result depends on the draw; a conclusion that changes with the seed
+was not a conclusion.
+The seed is recorded with the other parameters in `run_metadata.json` and in the report.
+
+This needs a QIIME2 whose `core-metrics-phylogenetic` has `--p-random-seed` and whose
+`classify-samples` has `--p-random-state` (2026.7 has both). A new run checks for them before doing
+anything else, rather than failing at the diversity step after DADA2 has finished.
+
+Two of QIIME2's *visualizations* are not covered, because the QIIME2 actions behind them accept no
+seed (as of 2026.7): the curves in `alpha-rarefaction.qzv` and the p-values in
+`beta-group-significance-*.qzv` still vary from run to run, in the second or third decimal. The
+report does not read either of them — see
+[where the report's numbers come from](Advanced-Stats-and-Report#where-the-reports-numbers-come-from).
+
+## Logs
+
+Every step that runs writes its complete output — the commands it ran, everything QIIME2, ITSxpress,
+`biom` and BBDuk printed, and the error if it failed — to `<output>/logs/<step>.log`, while still
+printing it as before. When a step fails, the last line on the terminal names its log file: that
+file is what to read, and what to attach to a bug report. A step that is kept on a later run keeps
+the log of the run that produced it; the log of a step the command no longer has is removed with
+that step's outputs. Only the pipeline's own step logs are ever removed: a file of yours in `logs/`
+(the run's whole output, say) is left alone.
 
 ## DADA2 denoising
 
@@ -113,7 +146,6 @@ over-call chimeras. A reasonable starting point, and the one this pipeline's own
 
 ```bash
 qiime2-its \
-    -q <your-qiime2-env> \
     -i /input_folder/ -o /output_folder/ \
     -m qiime2_metadata.tsv -c classifier.qza \
     -se --extract-its2 --taxa Fungi \
@@ -166,7 +198,7 @@ still see excess homopolymer-driven spurious ASVs after tuning those.
 | Flag | Description |
 |---|---|
 | `--sampling-depth` | Rarefaction depth for `core-metrics-phylogenetic`. Samples with fewer reads are excluded. Default 1000 — lower this for small/pilot datasets. |
-| `--max-rarefaction-depth` | Maximum depth for the alpha-rarefaction plot. Default 4000. |
+| `--max-rarefaction-depth` | Maximum depth for the alpha-rarefaction plot and the report's rarefaction curve. Default 4000. |
 
 ## Advanced stats and report
 
@@ -177,7 +209,7 @@ for what these actually produce.
 |---|---|
 | `--skip-advanced-stats` | Skip group-significance tests, taxonomy collapse, and sample classification. |
 | `--skip-report` | Skip building the PDF summary report. |
-| `--report-metadata-column` | Categorical column always shown in the report's alpha/beta plots, even if not itself significant. Defaults to the first eligible (≥2 distinct values, ≥2 samples each) column. Any other eligible column with a statistically significant result (p < 0.05) also gets its own plots. Group-significance/classification still run against every eligible column regardless of this choice. |
+| `--report-metadata-column` | Categorical column always shown in the report's alpha/beta plots, even if not itself significant. Defaults to the first eligible (≥2 distinct values, ≥2 samples in at least two of them) column. Any other eligible column with a statistically significant result (p < 0.05) also gets its own plots. Group-significance/classification still run against every eligible column regardless of this choice. |
 
 ## `qiime2-its-rc`
 

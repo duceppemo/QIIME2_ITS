@@ -58,8 +58,9 @@ qiime2-its -q rachis-qiime2-2026.7 \
 ```
 
 The published run used `qiime2-its` 0.3.2 on QIIME2 2026.7 and took **3 h 28 min** with 40 threads
-on a 64-core workstation. Expect small numerical differences if you re-run it (rarefaction and
-PERMANOVA permutations are random), not different conclusions.
+on a 64-core workstation. Expect small numerical differences if you re-run it, not different
+conclusions: 0.3.2 drew its rarefaction, sample classifiers and PERMANOVA permutations unseeded,
+where current versions use [`--seed`](Pipeline-Usage#reproducibility---seed).
 
 | Script | What it does |
 |---|---|
@@ -75,7 +76,11 @@ PERMANOVA permutations are random), not different conclusions.
 Before publishing, the user name, host name and the home-directory part of the program path were
 blanked in the run's `run_metadata.json`, and the PDF was rebuilt from the same output folder
 (`qiime2_its.report.build_report()`), so "Run by" reads "(not recorded)". Nothing else was changed.
-You can do the same before sharing your own reports.
+You can do the same before sharing your own reports. (Call `build_report()` yourself for this:
+running `qiime2-its` again would write a fresh `run_metadata.json` over your edit. And an output
+folder written by 0.3.3 or older has to be re-run once first — its report was read out of QIIME2's
+visualizations, which current versions no longer do, so `build_report()` warns and leaves the
+statistics pages out.)
 
 ## Data and citation
 

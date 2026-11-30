@@ -1,3 +1,5 @@
+import subprocess
+
 import pytest
 
 from qiime2_its import size_filter
@@ -56,3 +58,33 @@ def test_bbduk_version_returns_stderr(mock_run):
 def test_bbduk_version_none_when_not_installed(mocker):
     mocker.patch('qiime2_its.size_filter.subprocess.run', side_effect=FileNotFoundError)
     assert size_filter.bbduk_version() is None
+
+
+def test_bbduk_output_is_captured_rather_than_thrown_away(mock_run):
+    """It used to go to /dev/null: a BBDuk failure then said nothing more
+    than "returned non-zero exit status 1"."""
+    mock_run.return_value.returncode = 0
+    size_filter.size_select_se('in.fastq.gz', 'out', 100, 0, 2)
+    assert mock_run.call_args.kwargs == {'stdout': subprocess.PIPE, 'stderr': subprocess.STDOUT, 'text': True,
+                                         'errors': 'replace'}
+
+
+def test_bbduk_command_and_report_go_to_the_step_log_in_one_piece(mocker):
+    """Several samples are filtered at once: a command noted on its own
+    would be followed by some other sample's report."""
+    mocker.patch('qiime2_its.size_filter.subprocess.run',
+                 return_value=subprocess.CompletedProcess(['bbduk.sh'], 0, stdout='Input: 100 reads\n'))
+    note = mocker.patch('qiime2_its.size_filter.steplog.note')
+    size_filter.size_select_se('in.fastq.gz', 'out', 100, 0, 2)
+    note.assert_called_once()
+    logged = note.call_args.args[0]
+    assert logged.startswith('$ bbduk.sh overwrite=t in=in.fastq.gz') and logged.endswith('Input: 100 reads')
+
+
+def test_a_bbduk_failure_shows_what_bbduk_said_and_raises(mocker, capsys):
+    mocker.patch('qiime2_its.size_filter.subprocess.run',
+                 return_value=subprocess.CompletedProcess(['bbduk.sh'], 1, stdout='java.lang.OutOfMemoryError\n'))
+    with pytest.raises(subprocess.CalledProcessError):
+        size_filter.size_select_se('in.fastq.gz', 'out', 100, 0, 2)
+    shown = capsys.readouterr().err
+    assert 'OutOfMemoryError' in shown and '$ bbduk.sh' in shown
