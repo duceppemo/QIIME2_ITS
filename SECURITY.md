@@ -8,7 +8,8 @@ Only the latest release on [PyPI](https://pypi.org/project/qiime2-its/) receives
 
 Please do not open a public issue. Report it privately through GitHub: on the repository's
 [Security tab](https://github.com/duceppemo/QIIME2_ITS/security), choose "Report a vulnerability".
-Say what the problem is, how to reproduce it, and which version you used.
+If you would rather use email, write to <marc-olivier.duceppe@inspection.gc.ca>. Say what the problem
+is, how to reproduce it, and which version you used.
 
 This project is maintained by one person: reports are answered as soon as possible. A confirmed
 problem is fixed in a new release, and the release notes credit you unless you prefer otherwise.
