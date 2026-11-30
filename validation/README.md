@@ -20,6 +20,8 @@ covering:
 - multi-sample diversity/composition/classifier stats and the PDF report (alpha/beta
   group-significance, genus-level collapse, sample-classifier, `report.pdf`), including a
   deliberately near-empty sample among otherwise-real ones
+- resuming that run: the same command again runs no step, a changed `--max-rarefaction-depth` only
+  the rarefaction plot
 
 See `data/SOURCES.md` for where the bundled data comes from and its licensing.
 

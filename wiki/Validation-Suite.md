@@ -17,6 +17,8 @@ Scenarios covered by the default run:
 - `-rc`/`--reverse_complement`
 - multi-sample diversity/composition/classifier stats and the PDF report, including a deliberately
   near-empty sample
+- [resuming](Pipeline-Usage#resuming-a-run) that run: the same command again runs no step, a changed
+  `--max-rarefaction-depth` only the rarefaction plot
 
 ## Running it
 

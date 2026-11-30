@@ -708,8 +708,40 @@ class TestRunMetadataRows:
     def test_plugin_rows_sorted(self):
         assert report._plugin_rows(_SAMPLE_RUN_METADATA) == [['dada2', '2026.7.0'], ['itsxpress', '2.2.0']]
 
+    def test_step_rows_say_what_was_kept_and_what_produced_it(self):
+        run_metadata = {'steps': [
+            {'step': 'dada2', 'status': 'reused', 'finished': '2026-11-30T08:58:31-05:00',
+             'duration_seconds': 3725.4, 'qiime2_its_version': '0.3.3'},
+            {'step': 'core_diversity', 'status': 'run', 'finished': '2026-12-02T10:01:00-05:00',
+             'duration_seconds': 23.0, 'qiime2_its_version': '0.4.0'},
+        ]}
+        assert report._step_rows(run_metadata) == [
+            ['dada2', 'kept from earlier run', '2026-11-30 08:58', '1h2m5s', '0.3.3'],
+            ['core diversity', 'run', '2026-12-02 10:01', '23s', '0.4.0'],
+        ]
+
+    def test_step_rows_empty_for_a_run_metadata_that_predates_them(self):
+        assert report._step_rows(_SAMPLE_RUN_METADATA) == []
+
 
 class TestBuildReport:
+    def _titles_with_steps(self, tmp_path, mocker, statuses):
+        output_folder, metadata_path = _build_synthetic_output_folder(tmp_path)
+        steps = [{'step': f'step{i}', 'status': status, 'finished': '2026-11-30T08:58:31-05:00',
+                  'duration_seconds': 1.0, 'qiime2_its_version': '0.3.3'} for i, status in enumerate(statuses)]
+        (output_folder / 'run_metadata.json').write_text(json.dumps({**_SAMPLE_RUN_METADATA, 'steps': steps}))
+        titles = _page_titles(mocker)
+        report.build_report(output_folder, metadata_path)
+        return titles
+
+    def test_a_resumed_run_gets_a_pipeline_steps_page(self, tmp_path, mocker):
+        """Without it, "Run duration: 5s" and one qiime2-its version would
+        be all the report says about results an earlier run took hours over."""
+        assert 'Pipeline steps' in self._titles_with_steps(tmp_path, mocker, ['reused', 'run'])
+
+    def test_a_run_that_ran_every_step_itself_does_not(self, tmp_path, mocker):
+        assert 'Pipeline steps' not in self._titles_with_steps(tmp_path, mocker, ['run', 'run'])
+
     def test_produces_a_valid_multi_page_pdf_with_every_expected_section(self, tmp_path, mocker):
         output_folder, metadata_path = _build_synthetic_output_folder(tmp_path)
         titles = _page_titles(mocker)
