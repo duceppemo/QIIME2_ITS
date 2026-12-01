@@ -841,9 +841,10 @@ class TestResume:
         return (mocker.patch('qiime2_its.cli.pipeline.itsxpress_wrapper.trim_parallel'),
                 mocker.patch('qiime2_its.cli.pipeline.fastq_utils.remove_empties_se_parallel'))
 
-    def test_its_extraction_trims_the_fastq_files_and_imports_once(self, run, its):
+    def test_its_extraction_trims_the_fastq_files_and_imports_once(self, run, its, mocker):
         """Through 0.4.1: import, trim inside QIIME2 one sample after the
         other, export, import again -- 2 h 33 min of a 3 h 24 min run."""
+        mocker.patch('qiime2_its.cli.pipeline.env_checks.clamp_cpu', return_value=8)  # whatever this machine has
         trim_parallel, remove_empties = its
         out = run.tmp_path / 'out'
         run()
