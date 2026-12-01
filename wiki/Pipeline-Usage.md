@@ -7,7 +7,7 @@ Don't forget to activate your QIIME2 environment first. See
 usage: qiime2-its [-h] [-q rachis-qiime2-2026.7] -i /input_folder/ -o
                   /output_folder/ -m qiime2_metadata.tsv -c
                   unite_classifier_qiime2.qza [-t 4] [-p 1]
-                  [--classifier-jobs N] [-rc] [--min-len MIN_LEN]
+                  [--jobs-taxonomy N] [-rc] [--min-len MIN_LEN]
                   [--max-len MAX_LEN] [--seed 42] [--restart] (-se | -pe)
                   [--extract-its1 | --extract-its2] [--taxa Fungi]
                   [--max-ee 2.0] [--max-ee-r 2.0] [--trunc-q 2]
@@ -31,7 +31,7 @@ usage: qiime2-its [-h] [-q rachis-qiime2-2026.7] -i /input_folder/ -o
 | `-c`, `--classifier` | Classifier `.qza` — see [Building a classifier](Building-a-Classifier). Mandatory. |
 | `-t`, `--threads` | Number of CPUs. Default 4. |
 | `-p`, `--parallel-processes` | Samples to process in parallel (e.g. 16 threads / 4 processes = 4 threads/sample). Default 1. ITS extraction gains most from it — see [Threads and parallel samples](#threads-and-parallel-samples--t-and--p). |
-| `--classifier-jobs` | Worker processes for taxonomy classification. Default: as many as `-t`, or fewer if that many would not fit in memory — see [Memory: taxonomy classification](#memory-taxonomy-classification). |
+| `--jobs-taxonomy` | Worker processes for taxonomy classification. Default: as many as `-t`, or fewer if that many would not fit in memory — see [Memory: taxonomy classification](#memory-taxonomy-classification). |
 | `-rc`, `--reverse_complement` | Reads are in reverse complement (e.g. sequenced 5.8S to 18S). |
 | `--min-len` / `--max-len` | Read-length filtering (needs `bbduk.sh` — see [Installation](Installation)). Default 0 (off). |
 | `-se` / `-pe` | Single-end or paired-end. Exactly one required. |
@@ -179,12 +179,12 @@ use fewer workers if they would not fit -- only for this step. The run says so w
 ```
 Taxonomy classification: 9 workers instead of the 40 that -t allows. With this classifier 40
 workers are estimated to need 293 GB of memory; 128 GB is available, of which 115 GB is counted
-on, and 9 workers are estimated at 110 GB. --classifier-jobs sets the number yourself.
+on, and 9 workers are estimated at 110 GB. --jobs-taxonomy sets the number yourself.
 ```
 
 - The estimate is fitted to the measurements above and errs on the high side (10 to 40% over them),
   and only nine tenths of the available memory are counted on. If you know your machine can take
-  more, `--classifier-jobs N` uses exactly `N` workers and skips the estimate.
+  more, `--jobs-taxonomy N` uses exactly `N` workers and skips the estimate.
 - "Available" is what Linux reports as available (free memory plus the file cache it can give
   back), or what is left under the memory limit of the container or batch job the run is in
   (cgroup v1 or v2, `memory.high` included), whichever is less. Elsewhere than Linux nothing is
@@ -199,10 +199,10 @@ on, and 9 workers are estimated at 110 GB. --classifier-jobs sets the number you
   [built](Building-a-Classifier) from fewer of them.
 - The estimate assumes a naive-Bayes classifier with q2-feature-classifier's default settings --
   what the `qiime2-its-train-*` commands build. For another kind of classifier it can be far off;
-  set `--classifier-jobs` yourself.
+  set `--jobs-taxonomy` yourself.
 - The number of workers a run used is in `logs/taxonomy.log`: the note above, when there was one,
   and `--p-n-jobs` on the command line under it. `run_metadata.json` and the report record what
-  was asked for (`threads`, `classifier-jobs`), not what the estimate made of it.
+  was asked for (`threads`, `jobs-taxonomy`), not what the estimate made of it.
 
 ## Logs
 

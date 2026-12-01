@@ -54,7 +54,7 @@ class Settings:
     paired: bool  # False: single-end
     cpu: int
     parallel: int
-    classifier_jobs: Optional[int]  # None: as many as cpu, fewer if they would not fit in memory
+    jobs_taxonomy: Optional[int]  # None: as many as cpu, fewer if they would not fit in memory
     reverse_complement: bool
     min_len: int
     max_len: int
@@ -93,8 +93,8 @@ class Settings:
             raise ValueError('You cannot choose both ITS1 and ITS2 for the same analysis.')
         if not 0 <= args.seed <= _MAX_SEED:
             raise ValueError(f'--seed must be between 0 and {_MAX_SEED}, not {args.seed}.')
-        if args.classifier_jobs is not None and args.classifier_jobs < 1:
-            raise ValueError(f'--classifier-jobs must be at least 1, not {args.classifier_jobs}.')
+        if args.jobs_taxonomy is not None and args.jobs_taxonomy < 1:
+            raise ValueError(f'--jobs-taxonomy must be at least 1, not {args.jobs_taxonomy}.')
         cpu = env_checks.clamp_cpu(args.threads)
         return cls(
             input_folder=Path(args.input),
@@ -104,7 +104,7 @@ class Settings:
             paired=bool(args.pe),
             cpu=cpu,
             parallel=env_checks.clamp_parallel(args.parallel_processes, cpu),
-            classifier_jobs=args.classifier_jobs,
+            jobs_taxonomy=args.jobs_taxonomy,
             reverse_complement=args.reverse_complement,
             min_len=args.min_len,
             max_len=args.max_len,
@@ -283,7 +283,7 @@ class Pipeline:
         def classify():
             # The one step whose memory grows with the thread count -- and
             # the hours of ITSxpress and DADA2 are behind it by now.
-            n_jobs = cfg.classifier_jobs
+            n_jobs = cfg.jobs_taxonomy
             if n_jobs is None:
                 try:
                     n_jobs, note = classifier_memory.fit_jobs(cfg.cpu, cfg.classifier, repseq_qza)
@@ -839,7 +839,10 @@ def build_parser():
                               'parallel processes will run 4 samples in parallel using 4 threads each. '
                               'ITS extraction gains most from it: ITSxpress makes little of many threads '
                               'on one sample, a lot of many samples at once. Default is 1.')
-    parser.add_argument('--classifier-jobs', metavar='N', default=None, type=int,
+    # Not "--classifier-jobs", its first name: argparse takes any unambiguous
+    # abbreviation of an option, and that one made those of --classifier
+    # ambiguous. Nothing else starts with --j.
+    parser.add_argument('--jobs-taxonomy', metavar='N', default=None, type=int,
                          help='Worker processes for taxonomy classification, the one step whose memory '
                               'grows with their number. Default: as many as -t, or fewer if that many are '
                               'estimated not to fit in the available memory with this classifier (the run '

@@ -111,11 +111,20 @@ class TestSettings:
         assert not (tmp_path / 'out').exists()
         assert pipeline.settings.paired is True
 
-    def test_classifier_jobs(self):
-        assert self._settings().classifier_jobs is None  # as many as fit: decided when the step runs
-        assert self._settings('--classifier-jobs', '6').classifier_jobs == 6
-        with pytest.raises(ValueError, match='--classifier-jobs must be at least 1'):
-            self._settings('--classifier-jobs', '0')
+    def test_no_option_was_made_ambiguous_by_jobs_taxonomy(self):
+        """It was first named --classifier-jobs, which made every
+        abbreviation of --classifier (--cl ... --classifie) ambiguous: a
+        command that had one stopped parsing. No other option starts with
+        --j."""
+        args = build_parser().parse_args(['-i', 'in/', '-o', 'out/', '-m', 'meta.tsv', '--classif', 'clf.qza',
+                                          '-se', '--ta', 'Oomycota', '--j', '3'])
+        assert (args.classifier, args.taxa, args.jobs_taxonomy) == ('clf.qza', 'Oomycota', 3)
+
+    def test_jobs_taxonomy(self):
+        assert self._settings().jobs_taxonomy is None  # as many as fit: decided when the step runs
+        assert self._settings('--jobs-taxonomy', '6').jobs_taxonomy == 6
+        with pytest.raises(ValueError, match='--jobs-taxonomy must be at least 1'):
+            self._settings('--jobs-taxonomy', '0')
 
     def test_derived_values(self):
         settings = self._settings('--extract-its2', '--max-ee', '4', '-t', '1', '-p', '8')
@@ -721,9 +730,9 @@ class TestThreadsAreHonored:
         out = capsys.readouterr().out
         assert 'memory needs could not be estimated (UnicodeDecodeError' in out and 'using the 16 workers' in out
 
-    def test_classifier_jobs_is_used_as_given(self, mocker, tmp_path, monkeypatch):
+    def test_jobs_taxonomy_is_used_as_given(self, mocker, tmp_path, monkeypatch):
         fit_jobs = mocker.patch('qiime2_its.cli.pipeline.classifier_memory.fit_jobs')
-        wrapper = self._run(mocker, tmp_path, monkeypatch, '--classifier-jobs', '12', threads=4)
+        wrapper = self._run(mocker, tmp_path, monkeypatch, '--jobs-taxonomy', '12', threads=4)
 
         fit_jobs.assert_not_called()
         assert wrapper.classify.call_args.kwargs['n_jobs'] == 12
