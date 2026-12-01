@@ -173,8 +173,8 @@ memory. Up to 0.4.1 the step always used as many workers as `-t`, and on a machi
 and less memory to match it was killed, after the hours of ITSxpress and DADA2 before it.
 
 From 0.5.0 the step estimates, from the size of the classifier and the number of sequences, how much
-memory the `-t` workers would need, compare it with what is available when the step starts, and
-use fewer workers if they would not fit -- only for this step. The run says so when it does:
+memory the `-t` workers would need, compares it with what is available when it starts, and uses
+fewer workers if they would not fit -- only for this step. The run says so when it does:
 
 ```
 Taxonomy classification: 9 workers instead of the 40 that -t allows. With this classifier 40
