@@ -79,7 +79,7 @@ depth the classifier actually resolved for your dataset. If you still see this c
 `qiime feature-classifier classify-sklearn` shares the classifier between its worker processes, and
 each worker then makes working copies of its own: with a full UNITE classifier, about 50 GB for one
 worker and roughly 5 GB for each one more (191 to 230 GB with 40). Up to 0.4.1 the step used as many
-workers as `-t`: pass a lower `-t` if it gets killed. Later versions use fewer workers by themselves
+workers as `-t`: pass a lower `-t` if it gets killed. From 0.5.0 the step uses fewer workers by itself
 when `-t` of them would not fit in the available memory, and `--jobs-taxonomy` sets the number --
 see [Memory: taxonomy classification](Pipeline-Usage#memory-taxonomy-classification). When even one
 worker does not fit, the classifier is too large for the machine.

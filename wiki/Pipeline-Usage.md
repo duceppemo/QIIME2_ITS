@@ -172,7 +172,7 @@ More workers buy little time here -- loading the classifier is most of it -- and
 memory. Up to 0.4.1 the step always used as many workers as `-t`, and on a machine with many cores
 and less memory to match it was killed, after the hours of ITSxpress and DADA2 before it.
 
-Later versions estimate, from the size of the classifier and the number of sequences, how much
+From 0.5.0 the step estimates, from the size of the classifier and the number of sequences, how much
 memory the `-t` workers would need, compare it with what is available when the step starts, and
 use fewer workers if they would not fit -- only for this step. The run says so when it does:
 
