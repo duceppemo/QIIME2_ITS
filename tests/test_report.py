@@ -675,6 +675,12 @@ class TestReadCountsTable:
         assert self._table(out) == (['sample', 'raw reads', 'ITS extracted', '% of raw reads kept'],
                                     [['sampleA', '2,000', '1,500', '75.0']])
 
+    def test_none_for_a_table_whose_columns_are_not_the_stages(self, tmp_path):
+        """Renamed, edited by hand, from a qiime2-its to come: the page is
+        left out. It used to take the whole report down (IndexError)."""
+        out = self._output(tmp_path, 'sample-id\traw\nsampleA\t2000\n')
+        assert self._table(out) is None
+
     def test_none_for_an_output_folder_without_the_counts(self, tmp_path):
         """Written by a qiime2-its that didn't count: no page, not an error."""
         out = tmp_path / 'output'

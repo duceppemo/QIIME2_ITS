@@ -1,5 +1,5 @@
-"""Main ITS pipeline: import -> (optional) ITSxpress trim -> (optional) size
-filter -> DADA2 denoise -> phylogeny -> diversity -> taxonomy -> barplot ->
+"""Main ITS pipeline: (optional) ITSxpress trim -> (optional) size filter ->
+import -> DADA2 denoise -> phylogeny -> diversity -> taxonomy -> barplot ->
 (optional) diversity/composition/classifier stats -> (optional) PDF report.
 
 Every step goes through resume.StepRunner: re-running a command into the
@@ -616,7 +616,8 @@ class Pipeline:
             raw_samples = self.sample_dict
 
             def extract():
-                itsxpress_wrapper.trim_parallel(raw_samples, its_folder, cfg.region, cfg.taxa, cfg.cpu, cfg.parallel)
+                itsxpress_wrapper.trim_parallel(raw_samples, its_folder, cfg.region, cfg.taxa, cfg.cpu, cfg.parallel,
+                                                paired=cfg.paired)
                 # ITSxpress can write records with an empty sequence (see
                 # fastq_utils.remove_empties_se()).
                 print('\tChecking for empty entries...')
@@ -730,6 +731,19 @@ class Pipeline:
                 raise ValueError(
                     'The following sample(s) are missing an R1 or R2 mate file: {}. Paired-end mode '
                     '("-pe") requires exactly two files per sample.'.format(', '.join(unpaired_samples)))
+        else:
+            # QIIME2's single-end import refuses a folder with R2 files in it
+            # ("Forward and reverse reads found"), which used to be the run's
+            # first step. ITS extraction and size filtering now come before
+            # the import, and would work their way through such a folder --
+            # ITSxpress as paired-end, on the strength of the two files.
+            several_files = sorted(sample for sample, reads in
+                                   fastq_utils.parse_fastq_list(self.fastq_list).items() if len(reads) != 1)
+            if several_files:
+                raise ValueError(
+                    'The following sample(s) have more than one fastq file: {}. Single-end mode ("-se") '
+                    'takes one file per sample; use "-pe" for paired-end reads (an R1 and an R2 file per '
+                    'sample).'.format(', '.join(several_files)))
 
         # Same reasoning as the file checks above: QIIME2 refuses a feature
         # table holding sample IDs absent from the metadata, but only once

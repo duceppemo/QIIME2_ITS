@@ -7,7 +7,7 @@ trims the samples one after the other. Its slow part, the HMM search, makes
 little of many threads -- measured on a 157,000-pair sample: 860 s on one
 thread, 293 s on four, 164 s on forty -- so forty threads spent a sample at a
 time took 2 h 33 min for 53 samples that ten samples at a time, four threads
-each, finish in 31 min. Both ways run the same ITSxpress code and write the
+each, finish in 34 min. Both ways run the same ITSxpress code and write the
 same reads: byte for byte, checked on all 106 files of that run.
 
 Working on fastq files rather than on an artifact also spares the pipeline
@@ -49,15 +49,20 @@ TAXA_CODES = {
     'All': 'ALL',
 }
 
-_VERSION_RE = re.compile(r'(\d+(?:\.\d+)+)')
+# "ITSxpress version: 2.2.0"
+_VERSION_RE = re.compile(r'itsxpress(?:\s+version)?\s*:?\s*v?(\d+(?:\.\d+)+)', re.IGNORECASE)
 
 
 def version():
     """The installed ITSxpress version ("2.2.0"), or None if the `itsxpress`
     command isn't there or doesn't say."""
     try:
-        result = subprocess.run(['itsxpress', '--version'], capture_output=True, text=True)
+        result = subprocess.run(['itsxpress', '--version'], capture_output=True, text=True, errors='replace')
     except OSError:
+        return None
+    if result.returncode:
+        # There, and broken: its traceback is full of numbers that look like
+        # versions (".../envs/rachis-qiime2-2026.7/bin/itsxpress").
         return None
     match = _VERSION_RE.search(result.stdout + result.stderr)
     return match.group(1) if match else None
@@ -82,19 +87,29 @@ def output_path(fastq_path, out_folder):
     return Path(out_folder) / (name if name.endswith('.gz') else name + '.gz')
 
 
-def trim(reads, out_folder, region, taxa, threads=1, cluster_id=1.0, temp_folder=None):
+def trim(reads, out_folder, region, taxa, threads=1, cluster_id=1.0, temp_folder=None, paired=None):
     """Trim one sample to `region`: `reads` is [R1] (single-end) or [R1, R2]
     (paired-end, written back unmerged, as DADA2 wants them). Returns the
     path(s) written into `out_folder`.
+
+    `paired` says which of the two it is meant to be, and anything else is
+    refused: left to the number of files, a single-end run on a folder that
+    also holds R2 files would be trimmed as paired-end without a word.
 
     `taxa` is a full name (see TAXA_CODES). ITSxpress reports on a sample in
     several dozen lines: they go to the step's log in one piece, and to the
     terminal only if it fails -- several samples run at once (trim_parallel())
     and their lines would otherwise interleave with no telling whose is whose.
     """
+    if paired is None:
+        paired = len(reads) > 1
+    if len(reads) != (2 if paired else 1):
+        raise ValueError(f'{"Paired" if paired else "Single"}-end ITS extraction takes {2 if paired else 1} '
+                         f'fastq file{"s" if paired else ""} per sample, not {len(reads)}: '
+                         f'{", ".join(Path(fastq).name for fastq in reads)}')
     outputs = [output_path(fastq, out_folder) for fastq in reads]
     cmd = ['itsxpress', '--fastq', str(reads[0])]
-    if len(reads) > 1:
+    if paired:
         cmd += ['--fastq2', str(reads[1]), '--outfile', str(outputs[0]), '--outfile2', str(outputs[1])]
     else:
         cmd += ['--single_end', '--outfile', str(outputs[0])]
@@ -120,12 +135,14 @@ def trim(reads, out_folder, region, taxa, threads=1, cluster_id=1.0, temp_folder
     return outputs
 
 
-def trim_parallel(sample_dict, out_folder, region, taxa, cpu, parallel, cluster_id=1.0):
+def trim_parallel(sample_dict, out_folder, region, taxa, cpu, parallel, cluster_id=1.0, paired=None):
     """trim() every sample of `sample_dict` ({sample: [R1] or [R1, R2]}),
     `parallel` samples at a time with cpu/parallel threads each.
 
     The largest samples go first: started last, one of them would run on
-    alone, on its few threads, long after the others have finished.
+    alone, on its few threads, long after the others have finished. When a
+    sample fails, those not started yet are not started: the step fails
+    once the ones already running are done, not after all of them.
     """
     out_folder = Path(out_folder)
     out_folder.mkdir(parents=True, exist_ok=True)
@@ -147,11 +164,19 @@ def trim_parallel(sample_dict, out_folder, region, taxa, cpu, parallel, cluster_
     def one(item):
         sample, reads = item
         trim(reads, out_folder, region, taxa, threads=per_sample_cpu, cluster_id=cluster_id,
-             temp_folder=temp_folder)
+             temp_folder=temp_folder, paired=paired)
         print(f'\t{sample}')
 
     try:
-        with futures.ThreadPoolExecutor(max_workers=int(parallel)) as executor:
-            list(executor.map(one, sorted(sample_dict.items(), key=lambda item: size(item[1]), reverse=True)))
+        with futures.ThreadPoolExecutor(max_workers=max(1, int(parallel))) as executor:
+            started = [executor.submit(one, item)
+                       for item in sorted(sample_dict.items(), key=lambda item: size(item[1]), reverse=True)]
+            try:
+                for future in futures.as_completed(started):
+                    future.result()
+            except BaseException:
+                for future in started:
+                    future.cancel()
+                raise
     finally:
         shutil.rmtree(temp_folder, ignore_errors=True)

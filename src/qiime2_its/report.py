@@ -475,7 +475,7 @@ def _read_counts_table(output_folder, dada2_stats=None):
     share of the raw reads left at the end, and a row of totals. None
     without the counts: an output folder written by an older qiime2-its."""
     stages, counts = report_tables.read_read_counts(output_folder)
-    if not counts:
+    if not counts or not stages:  # no table, or one whose columns are not the stages known here
         return None
     dada2_columns = [column for column in _DADA2_COUNT_COLUMNS
                      if dada2_stats is not None and column in dada2_stats.columns]

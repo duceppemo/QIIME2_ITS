@@ -333,6 +333,20 @@ class TestPipelineChecks:
         with pytest.raises(EnvironmentError, match='"itsxpress" not found.*conda install'):
             pipeline.checks()
 
+    def test_single_end_refuses_a_sample_with_two_files(self, mocker, tmp_path, monkeypatch):
+        """QIIME2's import used to say so first ("Forward and reverse reads
+        found"); now that ITS extraction and size filtering come before
+        it, they would work through a paired-end folder given with -se."""
+        monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
+        pipeline = _make_pipeline(mocker, tmp_path)
+        r2 = tmp_path / 'sample_bc_L001_R2_001.fastq.gz'
+        with gzip.open(r2, 'wt') as f:
+            f.write('@r1\nACGT\n+\nIIII\n')
+        pipeline.fastq_list = [*pipeline.fastq_list, r2]
+
+        with pytest.raises(ValueError, match=r'more than one fastq file: sample\. Single-end mode.*use "-pe"'):
+            pipeline.checks()
+
     def test_no_itsxpress_check_without_its_extraction(self, mocker, tmp_path, monkeypatch):
         monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
         mocker.patch('qiime2_its.env_checks.shutil.which', return_value=None)
@@ -856,6 +870,7 @@ class TestResume:
         assert {sample: [path.name for path in reads] for sample, reads in samples.items()} == {
             sample: [f'{sample}_bc_L001_R1_001.fastq.gz'] for sample in ('s1', 's2', 's3', 's4')}
         assert (folder, region, taxa, cpu, parallel) == (out / 'its_reads', 'ITS2', 'Fungi', 8, 4)
+        assert trim_parallel.call_args.kwargs == {'paired': False}
         remove_empties.assert_called_once()
         assert run.wrapper.import_fastq_se.call_args.args == (out / 'its_reads', out / 'demux-seqs.qza')
         assert not (out / 'raw-demux-seqs.qza').exists() and not (out / 'its-demux-seqs.qza').exists()
@@ -884,7 +899,7 @@ class TestResume:
     def test_size_filtering_after_its_extraction_reads_the_trimmed_files(self, run, its, mocker, write_fastq):
         size_select = mocker.patch('qiime2_its.cli.pipeline.size_filter.size_select_se_parallel')
         out = run.tmp_path / 'out'
-        its[0].side_effect = lambda samples, folder, *args: [
+        its[0].side_effect = lambda samples, folder, *args, **kwargs: [
             write_fastq(folder.mkdir(parents=True, exist_ok=True) or folder / reads[0].name,
                         [('@r', 'ACGT', 'IIII')], gz=True) for reads in samples.values()]
         run('--extract-its2', '--max-len', '300')

@@ -39,7 +39,19 @@ class TestVersion:
         assert itsxpress_wrapper.version() is None
 
     def test_none_when_it_does_not_say(self, mock_run):
-        mock_run.return_value = subprocess.CompletedProcess([], 2, stdout='', stderr='usage: itsxpress [-h]\n')
+        mock_run.return_value = subprocess.CompletedProcess([], 0, stdout='itsxpress\n', stderr='')
+        assert itsxpress_wrapper.version() is None
+
+    def test_a_broken_install_has_no_version(self, mock_run):
+        """Its traceback is full of numbers that look like one: the report
+        would give "ITSxpress version: 2026.7"."""
+        traceback = ('Traceback (most recent call last):\n'
+                     '  File "/home/u/miniconda3/envs/rachis-qiime2-2026.7/bin/itsxpress", line 6, in <module>\n'
+                     "ModuleNotFoundError: No module named 'pyzstd'\n")
+        mock_run.return_value = subprocess.CompletedProcess([], 1, stdout='', stderr=traceback)
+        assert itsxpress_wrapper.version() is None
+        # Not even with a zero exit status: only what follows its name counts.
+        mock_run.return_value = subprocess.CompletedProcess([], 0, stdout='', stderr=traceback)
         assert itsxpress_wrapper.version() is None
 
 
@@ -85,6 +97,19 @@ class TestTrim:
                        '--log', '/dev/null']
         assert '--fastq2' not in cmd and '--outfile2' not in cmd
 
+    def test_single_end_is_not_guessed_from_the_number_of_files(self, mock_run):
+        """A -se run on a folder that also holds R2 files was trimmed as
+        paired-end, on the strength of the two files, and went on to
+        DADA2 with the forward reads of the merged pairs."""
+        pair = ['in/s_bc_L001_R1_001.fastq.gz', 'in/s_bc_L001_R2_001.fastq.gz']
+        with pytest.raises(ValueError, match='Single-end ITS extraction takes 1 fastq file per sample, not 2'):
+            itsxpress_wrapper.trim(pair, 'out', 'ITS2', 'Fungi', paired=False)
+        with pytest.raises(ValueError, match='Paired-end ITS extraction takes 2 fastq files per sample, not 1'):
+            itsxpress_wrapper.trim(pair[:1], 'out', 'ITS2', 'Fungi', paired=True)
+        mock_run.assert_not_called()
+        itsxpress_wrapper.trim(pair[:1], 'out', 'ITS2', 'Fungi', paired=False)
+        assert '--single_end' in mock_run.call_args.args[0]
+
     def test_the_output_is_always_gzipped(self, mock_run):
         """`qiime tools import` takes .fastq.gz only, and ITSxpress
         compresses by the name it is given."""
@@ -129,21 +154,22 @@ class TestTrimParallel:
     def test_every_sample_with_its_share_of_the_threads(self, mocker, samples, tmp_path):
         """ITSxpress's HMM search makes little of many threads: 164 s for a
         sample on 40 of them, 293 s on 4 -- so ten samples at once on 4
-        threads each do in 31 min what one at a time on 40 did in 2 h 33."""
+        threads each do in 34 min what one at a time on 40 did in 2 h 33."""
         trim = mocker.patch('qiime2_its.itsxpress_wrapper.trim')
         out = tmp_path / 'out' / 'its_reads'
-        itsxpress_wrapper.trim_parallel(samples, out, 'ITS2', 'Fungi', cpu=40, parallel=10)
+        itsxpress_wrapper.trim_parallel(samples, out, 'ITS2', 'Fungi', cpu=40, parallel=10, paired=True)
 
         assert trim.call_count == 3
         assert {call.args[0][0].name.split('_')[0] for call in trim.call_args_list} == set(samples)
         for call in trim.call_args_list:
             assert call.args[1:] == (out, 'ITS2', 'Fungi')
             assert call.kwargs['threads'] == 4 and call.kwargs['cluster_id'] == 1.0
+            assert call.kwargs['paired'] is True
 
     def test_never_fewer_than_one_thread_each(self, mocker, samples, tmp_path):
         trim = mocker.patch('qiime2_its.itsxpress_wrapper.trim')
-        itsxpress_wrapper.trim_parallel(samples, tmp_path / 'out', 'ITS2', 'Fungi', cpu=2, parallel=2)
-        assert {call.kwargs['threads'] for call in trim.call_args_list} == {1}
+        itsxpress_wrapper.trim_parallel(samples, tmp_path / 'out', 'ITS2', 'Fungi', cpu=1, parallel=2)
+        assert {call.kwargs['threads'] for call in trim.call_args_list} == {1}  # not 0: 1/2 rounded down
 
     def test_the_largest_samples_are_started_first(self, mocker, samples, tmp_path):
         """Started last, the largest would run on alone, on its few
@@ -159,7 +185,7 @@ class TestTrimParallel:
         out = tmp_path / 'out'
         seen = []
 
-        def fake_trim(reads, out_folder, region, taxa, threads, cluster_id, temp_folder):
+        def fake_trim(reads, out_folder, region, taxa, threads, cluster_id, temp_folder, paired):
             seen.append((temp_folder, temp_folder.is_dir()))
             (temp_folder / 'itsxpress_abc').mkdir(exist_ok=True)
         mocker.patch('qiime2_its.itsxpress_wrapper.trim', side_effect=fake_trim)
@@ -167,6 +193,29 @@ class TestTrimParallel:
 
         assert seen and all(folder.parent == out and existed for folder, existed in seen)
         assert list(out.iterdir()) == []
+
+    def test_a_failed_sample_stops_the_ones_not_started_yet(self, mocker, tmp_path):
+        """Not after every other sample has been trimmed too: with 53
+        samples that was most of the step's half hour, for a run that had
+        already failed."""
+        folder = tmp_path / 'in'
+        folder.mkdir()
+        samples = {}
+        for n in range(12):
+            path = folder / f's{n:02d}_bc_L001_R1_001.fastq.gz'
+            path.write_bytes(b'x' * (1000 - n))  # s00 is the largest: started first
+            samples[f's{n:02d}'] = [path]
+        seen = []
+
+        def fake_trim(reads, *args, **kwargs):
+            seen.append(reads[0].name[:3])
+            if reads[0].name.startswith('s00'):
+                raise subprocess.CalledProcessError(1, ['itsxpress'])
+        mocker.patch('qiime2_its.itsxpress_wrapper.trim', side_effect=fake_trim)
+
+        with pytest.raises(subprocess.CalledProcessError):
+            itsxpress_wrapper.trim_parallel(samples, tmp_path / 'out', 'ITS2', 'Fungi', cpu=1, parallel=1)
+        assert seen[0] == 's00' and len(seen) < 12
 
     def test_a_failed_sample_fails_the_step_and_still_cleans_up(self, mocker, samples, tmp_path):
         out = tmp_path / 'out'

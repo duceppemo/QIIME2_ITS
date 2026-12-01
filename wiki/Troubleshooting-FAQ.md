@@ -18,7 +18,7 @@ install: `conda install -c bioconda -c conda-forge itsxpress` inside your QIIME2
 
 **ITS extraction takes hours.**
 It is the slowest step of most runs, and how long it takes depends on `-p` far more than on `-t`:
-53 samples took 2 h 33 min one at a time on 40 threads, 31 min ten at a time on 4 threads each.
+53 samples took 2 h 33 min one at a time on 40 threads, 34 min ten at a time on 4 threads each.
 Pass `-p` (a quarter of `-t` is a good start) -- see
 [Threads and parallel samples](Pipeline-Usage#threads-and-parallel-samples--t-and--p). Versions up
 to 0.4.1 extracted one sample at a time whatever `-p` was.

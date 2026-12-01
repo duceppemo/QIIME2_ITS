@@ -17,7 +17,7 @@ FASTQ_EXTENSIONS = ('.fastq', '.fastq.gz', '.fq', '.fq.gz')
 # outputs -- and reading+parsing the same file takes 0.5s, so at level 9
 # remove_empties_se()/rc_fastq() spent ~98% of their time in zlib. Every
 # file written here is either a pipeline intermediate `qiime tools import`
-# reads exactly once (exported_reads/, rc_reads/) or the standalone fastq-rc
+# reads exactly once (its_reads/, rc_reads/) or the standalone fastq-rc
 # tool's output, so a ~10% smaller file isn't worth ~18x the write time. 4 is
 # also bcl2fastq's own default for the fastq files it writes.
 GZIP_COMPRESS_LEVEL = 4
