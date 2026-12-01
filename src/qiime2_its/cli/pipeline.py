@@ -144,6 +144,7 @@ class Pipeline:
         # again for run_metadata.json at the end; asked for once.
         self._qiime_info_text = None
         self._bbduk_version_text = False  # None is an answer: not installed
+        self._itsxpress_version_text = False  # likewise
 
     def run(self):
         cfg = self.settings
@@ -343,6 +344,11 @@ class Pipeline:
         if self._bbduk_version_text is False:
             self._bbduk_version_text = size_filter.bbduk_version()
         return self._bbduk_version_text
+
+    def _itsxpress_version(self):
+        if self._itsxpress_version_text is False:
+            self._itsxpress_version_text = itsxpress_wrapper.version()
+        return self._itsxpress_version_text
 
     @staticmethod
     def _check_seed_options():
@@ -560,6 +566,7 @@ class Pipeline:
             conda_env=self.active_env,
             qiime_info_text=self._qiime_info(),
             bbduk_version_text=self._bbduk_version(),
+            itsxpress_version=self._itsxpress_version(),
             input_folder=cfg.input_folder,
             metadata_file=cfg.metadata_file,
             classifier_file=cfg.classifier,
@@ -582,11 +589,11 @@ class Pipeline:
         `reads` step/input) to `demux_qza`, the last of them always named
         "import".
 
-        ITS extraction and/or size filtering both require dropping back to
-        fastq (ITSxpress runs on a qza; BBDuk size filtering does not), so
-        with either, this imports once, optionally trims via ITSxpress,
-        exports, optionally cleans/size-filters, then re-imports the final
-        reads as `demux_qza`.
+        ITS extraction (ITSxpress) and size filtering (BBDuk) both work on
+        fastq files, each sample on its own and several at a time: the
+        reads are imported once, after them. (Through 0.4.1 ITSxpress ran
+        as a QIIME2 plugin: import, trim sample after sample, export again
+        for the clean-up and the size filter, import again.)
         """
         cfg = self.settings
         steps = self.steps
@@ -594,72 +601,73 @@ class Pipeline:
         layout = {'paired': bool(cfg.paired)}
         extract_its = cfg.region is not None
         size_filtering = cfg.min_len > 0 or cfg.max_len > 0
+        tables = report_tables.FOLDER
 
-        if not (extract_its or size_filtering):
-            steps.step('import', 'Importing data into QIIME2', lambda: self._import(input_folder, demux_qza),
-                       needs=[reads], outputs=['demux-seqs.qza'], params=layout)
-            return
+        # What the reads are counted in after each step, for the report.
+        stages = [('input', lambda: self.sample_dict)]
 
-        raw_qza = out / 'raw-demux-seqs.qza'
-        steps.step('import_raw', 'Importing data into QIIME2', lambda: self._import(input_folder, raw_qza),
-                   needs=[reads], outputs=['raw-demux-seqs.qza'], params=layout)
-        current, current_qza = 'import_raw', raw_qza
+        def samples_in(folder):
+            return fastq_utils.parse_fastq_list(fastq_utils.list_fastq(folder))
+
+        current, import_folder = reads, input_folder
 
         if extract_its:
-            its_qza = out / 'its-demux-seqs.qza'
+            its_folder = out / 'its_reads'
+            raw_samples = self.sample_dict
 
             def extract():
-                if cfg.paired:
-                    itsxpress_wrapper.trim_pair_unmerged(raw_qza, its_qza, cfg.region, cfg.taxa,
-                                                         threads=cfg.cpu)
-                else:
-                    itsxpress_wrapper.trim_single(raw_qza, its_qza, cfg.region, cfg.taxa, threads=cfg.cpu)
-            steps.step('extract_its', 'Extracting ITS region with ITSxpress', extract, needs=[current],
-                       outputs=['its-demux-seqs.qza'], params=dict(layout, region=cfg.region, taxa=cfg.taxa))
-            current, current_qza = 'extract_its', its_qza
-
-        export_folder = out / 'exported_reads'
-
-        def export_reads():
-            qiime_wrapper.export(current_qza, export_folder)
-            exported_fastq = fastq_utils.list_fastq(export_folder)
-            # `qiime tools export` also writes MANIFEST/metadata.yml, which the
-            # Casava-only re-import format below rejects.
-            fastq_utils.strip_non_fastq_files(export_folder, exported_fastq)
-            if extract_its:
+                itsxpress_wrapper.trim_parallel(raw_samples, its_folder, cfg.region, cfg.taxa, cfg.cpu, cfg.parallel)
+                # ITSxpress can write records with an empty sequence (see
+                # fastq_utils.remove_empties_se()).
                 print('\tChecking for empty entries...')
+                trimmed_fastq = fastq_utils.list_fastq(its_folder)
                 if not cfg.paired:
-                    fastq_utils.remove_empties_se_parallel(exported_fastq, cfg.parallel)
+                    fastq_utils.remove_empties_se_parallel(trimmed_fastq, cfg.parallel)
                 else:
-                    fastq_utils.remove_empties_pe_parallel(fastq_utils.parse_fastq_list(exported_fastq),
+                    fastq_utils.remove_empties_pe_parallel(fastq_utils.parse_fastq_list(trimmed_fastq),
                                                            cfg.parallel)
-        # One step, not three: the clean-up rewrites the exported files in
-        # place, so it can only ever be redone together with the export.
-        steps.step('export_reads', 'Exporting reads for post-processing', export_reads, needs=[current],
-                   outputs=['exported_reads'], params=dict(layout, remove_empties=extract_its))
-        current, reimport_folder = 'export_reads', export_folder
+            # One step, not two: the clean-up rewrites the trimmed files in
+            # place, so it can only ever be redone together with the trimming.
+            steps.step('extract_its', 'Extracting ITS region with ITSxpress', extract, needs=[current],
+                       outputs=['its_reads'],
+                       params=dict(layout, region=cfg.region, taxa=cfg.taxa, itsxpress=self._itsxpress_version()))
+            current, import_folder = 'extract_its', its_folder
+            stages.append(('its_extracted', lambda: samples_in(its_folder)))
 
         if size_filtering:
             size_folder = out / 'size_filtered'
+            unfiltered_folder = import_folder
+            unfiltered_samples = None if extract_its else self.sample_dict
 
             def filter_by_size():
                 size_folder.mkdir(parents=True, exist_ok=True)
-                exported_fastq = fastq_utils.list_fastq(export_folder)
+                # (The input folder itself was listed, and checked, before the run.)
+                sample_dict = unfiltered_samples or samples_in(unfiltered_folder)
                 if not cfg.paired:
-                    size_filter.size_select_se_parallel(exported_fastq, size_folder, cfg.min_len, cfg.max_len,
-                                                        cfg.cpu, cfg.parallel)
+                    size_filter.size_select_se_parallel([files[0] for files in sample_dict.values()], size_folder,
+                                                        cfg.min_len, cfg.max_len, cfg.cpu, cfg.parallel)
                 else:
-                    size_filter.size_select_pe_parallel(fastq_utils.parse_fastq_list(exported_fastq), size_folder,
+                    size_filter.size_select_pe_parallel(sample_dict, size_folder,
                                                         cfg.min_len, cfg.max_len, cfg.cpu, cfg.parallel)
             steps.step('size_filter', 'Filtering reads based on size', filter_by_size, needs=[current],
                        outputs=['size_filtered'],
                        params=dict(layout, min_len=cfg.min_len, max_len=cfg.max_len,
                                    bbmap=provenance.parse_bbduk_version(self._bbduk_version())))
-            current, reimport_folder = 'size_filter', size_folder
+            current, import_folder = 'size_filter', size_folder
+            stages.append(('size_filtered', lambda: samples_in(size_folder)))
 
-        steps.step('import', 'Re-importing processed reads into QIIME2',
-                   lambda: self._import(reimport_folder, demux_qza),
+        steps.step('import', 'Importing processed reads into QIIME2' if (extract_its or size_filtering)
+                   else 'Importing data into QIIME2',
+                   lambda: self._import(import_folder, demux_qza),
                    needs=[current], outputs=['demux-seqs.qza'], params=layout)
+
+        # Needs the last of the steps above, which only runs after the others:
+        # their folders are then all there to be counted.
+        steps.step('read_counts', 'Counting reads after each step for the report',
+                   lambda: report_tables.write_read_counts(out, [(name, samples()) for name, samples in stages],
+                                                           workers=cfg.cpu),
+                   needs=[current], outputs=[f'{tables}/{report_tables.READ_COUNTS}'],
+                   params={'stages': [name for name, _samples in stages]})
 
     def checks(self):
         cfg = self.settings
@@ -670,7 +678,7 @@ class Pipeline:
         # an input folder that contains any subfolder ("Contains a
         # subdirectory: ..."). An output folder nested inside the input
         # folder therefore breaks the import (it's created before importing),
-        # and on a re-run its exported_reads/, rc_reads/ etc. would be
+        # and on a re-run its its_reads/, rc_reads/ etc. would be
         # picked up as extra input samples.
         input_resolved = cfg.input_folder.resolve()
         output_resolved = cfg.output_folder.resolve()
@@ -758,6 +766,10 @@ class Pipeline:
 
         if cfg.region and cfg.taxa not in TAXA_CODES:
             raise ValueError(f'--taxa must be one of: {", ".join(sorted(TAXA_CODES))}.')
+        if cfg.region:
+            env_checks.check_executable(
+                'itsxpress', 'Install ITSxpress into your QIIME2 environment, e.g. '
+                             '"conda install -c bioconda -c conda-forge itsxpress".')
 
         if cfg.min_len > 0 or cfg.max_len > 0:
             env_checks.check_executable(
@@ -794,7 +806,8 @@ def build_parser():
     parser.add_argument('-p', '--parallel-processes', metavar='1', default=1, type=int,
                          help='Samples to process in parallel. For example, with 16 threads, using 4 '
                               'parallel processes will run 4 samples in parallel using 4 threads each. '
-                              'Default is 1.')
+                              'ITS extraction gains most from it: ITSxpress makes little of many threads '
+                              'on one sample, a lot of many samples at once. Default is 1.')
     parser.add_argument('-rc', '--reverse_complement', action='store_true',
                          help='Use this flag if your reads are in reverse complement, for example if you '
                               'sequenced from 5.8S to 18S. Optional.')

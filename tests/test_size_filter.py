@@ -18,6 +18,17 @@ def test_min_and_max_len_both_included(mock_run):
     assert 'out=out/r1.fastq.gz' in cmd  # not just that filtering flags exist -- the output path itself
 
 
+def test_the_output_is_always_gzipped(mock_run):
+    """BBDuk now reads the input files themselves (it used to get them
+    through a `qiime tools export`, always .fastq.gz), and what it writes
+    is imported: `qiime tools import` takes .fastq.gz only."""
+    size_filter.size_select_se('in/s_bc_L001_R1_001.fastq', 'out', min_len=100, max_len=0, threads=1)
+    assert 'out=out/s_bc_L001_R1_001.fastq.gz' in mock_run.call_args.args[0]
+    size_filter.size_select_pe('in/s_bc_L001_R1_001.fastq', 'in/s_bc_L001_R2_001.fastq', 'out', 100, 0, 1)
+    cmd = mock_run.call_args.args[0]
+    assert 'out=out/s_bc_L001_R1_001.fastq.gz' in cmd and 'out2=out/s_bc_L001_R2_001.fastq.gz' in cmd
+
+
 def test_max_len_zero_omits_maxlength_flag(mock_run):
     """Regression test: the original code deleted --maxlength by a hardcoded
     list index, which broke if the argument order ever changed."""

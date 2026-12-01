@@ -1,38 +1,177 @@
+import subprocess
+import sys
+import types
+
 import pytest
 
 from qiime2_its import itsxpress_wrapper
 
 
+def _completed(returncode=0, stdout=''):
+    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout)
+
+
 @pytest.fixture
 def mock_run(mocker):
-    return mocker.patch('qiime2_its.itsxpress_wrapper.subprocess.run')
+    return mocker.patch('qiime2_its.itsxpress_wrapper.subprocess.run', return_value=_completed())
 
 
-def test_taxa_codes_cover_fungi_and_all():
-    assert itsxpress_wrapper.TAXA_CODES['Fungi'] == 'F'
-    assert itsxpress_wrapper.TAXA_CODES['All'] == 'ALL'
+@pytest.fixture(autouse=True)
+def taxa_as_named(monkeypatch):
+    """--taxa as the pipeline names them, whatever the installed ITSxpress
+    (if any) calls them: see TestTaxonArgument for that."""
+    monkeypatch.setitem(sys.modules, 'itsxpress', None)
+    monkeypatch.setitem(sys.modules, 'itsxpress.definitions', None)
 
 
-def test_trim_single_command(mock_run):
-    itsxpress_wrapper.trim_single('raw.qza', 'trimmed.qza', 'ITS1', 'Fungi', threads=4, cluster_id=0.99)
-    cmd = mock_run.call_args.args[0]
-    assert cmd == ['qiime', 'itsxpress', 'trim-single',
-                    '--i-per-sample-sequences', 'raw.qza',
-                    '--p-region', 'ITS1', '--p-taxa', 'F',
-                    '--p-threads', '4', '--p-cluster-id', '0.99',
-                    '--o-trimmed', 'trimmed.qza']
-    assert mock_run.call_args.kwargs.get('check') is True
+def test_taxa_cover_fungi_and_all():
+    assert {'Fungi', 'All', 'Oomycota'} <= set(itsxpress_wrapper.TAXA_CODES)
 
 
-def test_trim_pair_unmerged_command(mock_run):
-    itsxpress_wrapper.trim_pair_unmerged('raw.qza', 'trimmed.qza', 'ITS2', 'Oomycota', threads=8)
-    cmd = mock_run.call_args.args[0]
-    assert cmd[:3] == ['qiime', 'itsxpress', 'trim-pair-output-unmerged']
-    assert '--p-taxa' in cmd and cmd[cmd.index('--p-taxa') + 1] == 'O'
-    assert '--p-threads' in cmd and cmd[cmd.index('--p-threads') + 1] == '8'
+class TestVersion:
+    def test_from_what_itsxpress_prints(self, mock_run):
+        mock_run.return_value = subprocess.CompletedProcess([], 0, stdout='ITSxpress version: 2.2.0\n', stderr='')
+        assert itsxpress_wrapper.version() == '2.2.0'
+        assert mock_run.call_args.args[0] == ['itsxpress', '--version']
+
+    def test_none_when_not_installed(self, mocker):
+        mocker.patch('qiime2_its.itsxpress_wrapper.subprocess.run', side_effect=FileNotFoundError)
+        assert itsxpress_wrapper.version() is None
+
+    def test_none_when_it_does_not_say(self, mock_run):
+        mock_run.return_value = subprocess.CompletedProcess([], 2, stdout='', stderr='usage: itsxpress [-h]\n')
+        assert itsxpress_wrapper.version() is None
 
 
-def test_itsxpress_commands_are_noted_in_the_step_log(mock_run, mocker):
-    noted = mocker.patch('qiime2_its.itsxpress_wrapper.steplog.command')
-    itsxpress_wrapper.trim_single('in.qza', 'out.qza', 'ITS2', 'Fungi', threads=2)
-    noted.assert_called_once_with(mock_run.call_args.args[0])
+class TestTaxonArgument:
+    def _installed(self, monkeypatch, choices):
+        definitions = types.ModuleType('itsxpress.definitions')
+        definitions.taxa_choices = choices
+        monkeypatch.setitem(sys.modules, 'itsxpress', types.ModuleType('itsxpress'))
+        monkeypatch.setitem(sys.modules, 'itsxpress.definitions', definitions)
+
+    def test_the_name_itself_when_itsxpress_cannot_be_asked(self):
+        assert itsxpress_wrapper._taxon_argument('Rhizaria') == 'Rhizaria'
+
+    def test_rhizaria_as_itsxpress_2_2_0_misspells_it(self, monkeypatch):
+        """Its list of choices has " Rhizaria", with a leading space:
+        `--taxa Rhizaria` is refused, by argparse, before anything runs."""
+        self._installed(monkeypatch, ['Fungi', 'Raphidophyceae', ' Rhizaria', 'All'])
+        assert itsxpress_wrapper._taxon_argument('Rhizaria') == ' Rhizaria'
+        assert itsxpress_wrapper._taxon_argument('Fungi') == 'Fungi'
+
+    def test_and_as_a_fixed_itsxpress_spells_it(self, monkeypatch):
+        self._installed(monkeypatch, ['Fungi', 'Rhizaria', 'All'])
+        assert itsxpress_wrapper._taxon_argument('Rhizaria') == 'Rhizaria'
+
+
+class TestTrim:
+    def test_paired_end_command(self, mock_run):
+        outputs = itsxpress_wrapper.trim(['in/s_bc_L001_R1_001.fastq.gz', 'in/s_bc_L001_R2_001.fastq.gz'], 'out',
+                                         'ITS2', 'Oomycota', threads=8, temp_folder='out/tmp')
+        assert mock_run.call_args.args[0] == [
+            'itsxpress', '--fastq', 'in/s_bc_L001_R1_001.fastq.gz', '--fastq2', 'in/s_bc_L001_R2_001.fastq.gz',
+            '--outfile', 'out/s_bc_L001_R1_001.fastq.gz', '--outfile2', 'out/s_bc_L001_R2_001.fastq.gz',
+            '--region', 'ITS2', '--taxa', 'Oomycota', '--cluster_id', '1.0', '--threads', '8',
+            '--log', '/dev/null', '--tempdir', 'out/tmp']
+        assert [str(path) for path in outputs] == ['out/s_bc_L001_R1_001.fastq.gz', 'out/s_bc_L001_R2_001.fastq.gz']
+
+    def test_single_end_command(self, mock_run):
+        itsxpress_wrapper.trim(['in/s_bc_L001_R1_001.fastq.gz'], 'out', 'ITS1', 'Fungi', threads=4, cluster_id=0.99)
+        cmd = mock_run.call_args.args[0]
+        assert cmd == ['itsxpress', '--fastq', 'in/s_bc_L001_R1_001.fastq.gz', '--single_end',
+                       '--outfile', 'out/s_bc_L001_R1_001.fastq.gz',
+                       '--region', 'ITS1', '--taxa', 'Fungi', '--cluster_id', '0.99', '--threads', '4',
+                       '--log', '/dev/null']
+        assert '--fastq2' not in cmd and '--outfile2' not in cmd
+
+    def test_the_output_is_always_gzipped(self, mock_run):
+        """`qiime tools import` takes .fastq.gz only, and ITSxpress
+        compresses by the name it is given."""
+        outputs = itsxpress_wrapper.trim(['in/s_bc_L001_R1_001.fastq'], 'out', 'ITS2', 'Fungi')
+        assert [path.name for path in outputs] == ['s_bc_L001_R1_001.fastq.gz']
+
+    def test_what_itsxpress_printed_goes_to_the_step_log_in_one_piece(self, mocker):
+        """Several samples are trimmed at once: written as it comes, their
+        output would interleave in the log, and flood the terminal."""
+        mocker.patch('qiime2_its.itsxpress_wrapper.subprocess.run',
+                     return_value=_completed(stdout='Merging reads 100%\n   117772  Merged (75.1%)\n'))
+        noted = mocker.patch('qiime2_its.itsxpress_wrapper.steplog.note')
+        itsxpress_wrapper.trim(['in/a file_bc_L001_R1_001.fastq.gz'], 'out', 'ITS2', 'Fungi')
+        (report,), _ = noted.call_args
+        assert report.startswith("$ itsxpress --fastq 'in/a file_bc_L001_R1_001.fastq.gz' --single_end")
+        assert report.endswith('117772  Merged (75.1%)')
+
+    def test_a_failure_shows_what_itsxpress_said_and_raises(self, mocker, capsys):
+        mocker.patch('qiime2_its.itsxpress_wrapper.subprocess.run',
+                     return_value=_completed(returncode=1, stdout='ValueError: BBmerge error\n'))
+        noted = mocker.patch('qiime2_its.itsxpress_wrapper.steplog.note')
+        with pytest.raises(subprocess.CalledProcessError):
+            itsxpress_wrapper.trim(['in/s_bc_L001_R1_001.fastq.gz'], 'out', 'ITS2', 'Fungi')
+        assert 'ValueError: BBmerge error' in capsys.readouterr().err
+        noted.assert_not_called()
+
+
+class TestTrimParallel:
+    @pytest.fixture
+    def samples(self, tmp_path):
+        folder = tmp_path / 'in'
+        folder.mkdir()
+        sizes = {'small': 10, 'large': 3000, 'medium': 200}
+        samples = {}
+        for sample, size in sizes.items():
+            reads = [folder / f'{sample}_bc_L001_R{mate}_001.fastq.gz' for mate in (1, 2)]
+            for path in reads:
+                path.write_bytes(b'x' * size)
+            samples[sample] = reads
+        return samples
+
+    def test_every_sample_with_its_share_of_the_threads(self, mocker, samples, tmp_path):
+        """ITSxpress's HMM search makes little of many threads: 164 s for a
+        sample on 40 of them, 293 s on 4 -- so ten samples at once on 4
+        threads each do in 31 min what one at a time on 40 did in 2 h 33."""
+        trim = mocker.patch('qiime2_its.itsxpress_wrapper.trim')
+        out = tmp_path / 'out' / 'its_reads'
+        itsxpress_wrapper.trim_parallel(samples, out, 'ITS2', 'Fungi', cpu=40, parallel=10)
+
+        assert trim.call_count == 3
+        assert {call.args[0][0].name.split('_')[0] for call in trim.call_args_list} == set(samples)
+        for call in trim.call_args_list:
+            assert call.args[1:] == (out, 'ITS2', 'Fungi')
+            assert call.kwargs['threads'] == 4 and call.kwargs['cluster_id'] == 1.0
+
+    def test_never_fewer_than_one_thread_each(self, mocker, samples, tmp_path):
+        trim = mocker.patch('qiime2_its.itsxpress_wrapper.trim')
+        itsxpress_wrapper.trim_parallel(samples, tmp_path / 'out', 'ITS2', 'Fungi', cpu=2, parallel=2)
+        assert {call.kwargs['threads'] for call in trim.call_args_list} == {1}
+
+    def test_the_largest_samples_are_started_first(self, mocker, samples, tmp_path):
+        """Started last, the largest would run on alone, on its few
+        threads, long after every other sample is done."""
+        trim = mocker.patch('qiime2_its.itsxpress_wrapper.trim')
+        itsxpress_wrapper.trim_parallel(samples, tmp_path / 'out', 'ITS2', 'Fungi', cpu=4, parallel=1)
+        assert [call.args[0][0].name.split('_')[0] for call in trim.call_args_list] == ['large', 'medium', 'small']
+
+    def test_working_files_go_next_to_the_output_and_are_removed(self, mocker, samples, tmp_path):
+        """Not in /tmp, small on some machines and memory on others -- and
+        not left behind: `qiime tools import` refuses a folder with a
+        subfolder in it."""
+        out = tmp_path / 'out'
+        seen = []
+
+        def fake_trim(reads, out_folder, region, taxa, threads, cluster_id, temp_folder):
+            seen.append((temp_folder, temp_folder.is_dir()))
+            (temp_folder / 'itsxpress_abc').mkdir(exist_ok=True)
+        mocker.patch('qiime2_its.itsxpress_wrapper.trim', side_effect=fake_trim)
+        itsxpress_wrapper.trim_parallel(samples, out, 'ITS2', 'Fungi', cpu=4, parallel=2)
+
+        assert seen and all(folder.parent == out and existed for folder, existed in seen)
+        assert list(out.iterdir()) == []
+
+    def test_a_failed_sample_fails_the_step_and_still_cleans_up(self, mocker, samples, tmp_path):
+        out = tmp_path / 'out'
+        mocker.patch('qiime2_its.itsxpress_wrapper.trim',
+                     side_effect=subprocess.CalledProcessError(1, ['itsxpress']))
+        with pytest.raises(subprocess.CalledProcessError):
+            itsxpress_wrapper.trim_parallel(samples, out, 'ITS2', 'Fungi', cpu=4, parallel=2)
+        assert not (out / 'itsxpress_tmp').exists()

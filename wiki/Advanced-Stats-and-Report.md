@@ -24,7 +24,8 @@ taxonomy → barplot), `qiime2-its` also runs:
    nominally eligible but still too small for scikit-learn's internal stratified split (e.g. one
    category has only one non-zero-read sample) is caught and skipped with a message, not fatal to
    the run.
-5. **A PDF report** (`<output>/report.pdf`): run summary, QA/provenance pages (see below), DADA2
+5. **A PDF report** (`<output>/report.pdf`): run summary, QA/provenance pages (see below), every
+   sample's reads after each step (see [Reads after each step](#reads-after-each-step)), DADA2
    read retention table, representative-sequence length distribution, alpha diversity
    group-significance table + boxplots, beta diversity group-significance table + PCoA plots and
    UPGMA clustering dendrograms (Bray-Curtis and unweighted UniFrac), genus-level relative-abundance
@@ -54,6 +55,7 @@ Every test result and curve in the report is also a plain TSV file in `<output>/
 | `beta_group_significance.tsv` | PERMANOVA pseudo-F and p for each eligible column and distance metric. |
 | `rarefaction_observed_features.tsv` | Every sample's rarefaction curve. |
 | `sample_classifier_accuracy.tsv` | Overall and baseline accuracy of each sample classifier. |
+| `read_counts.tsv` | Every sample's reads in the input files, after ITS extraction and after size filtering (the last two only if the run had those steps). Written whatever `--skip-advanced-stats` and `--skip-report` say. |
 
 The pipeline computes them from the exported contents of QIIME2's *artifacts* (the alpha-diversity
 vectors, the distance matrices, the feature table, the classifiers' predictions) and the report
@@ -87,6 +89,28 @@ data:
   Such a sample is left out of that metric's test and boxplot, as QIIME2 does, and the boxplot says
   how many were.
 
+## Reads after each step
+
+One table, one row per sample: how many reads (read pairs, for paired-end data) it has in the
+fastq files you gave, after ITS extraction, after read-length filtering, and then at each of
+DADA2's stages (quality filtered, denoised, merged, non-chimeric), with the share of the raw
+reads that made it into the feature table and a row of totals. Only the steps the run had get a
+column.
+
+It answers the first question about a sample with few reads at the end: where did they go?
+
+- **Lost at ITS extraction**: ITSxpress keeps a read only if it finds both flanks of the region
+  in it, and a pair only if its two reads merge. Many reads lost here means off-target
+  amplification, a `--taxa` or region that doesn't match the primers, or reads too short or too
+  poor to merge.
+- **Lost at size filtering**: `--min-len`/`--max-len` set tighter than the amplicon.
+- **Lost in DADA2**: see the *DADA2 read retention* page that follows, which gives the same
+  stages as percentages of what DADA2 received, and [DADA2 denoising](Pipeline-Usage#dada2-denoising).
+
+The counts before DADA2 are in `report_tables/read_counts.tsv`, DADA2's in `dada2_stats/stats.tsv`.
+A report rebuilt from an output folder written by 0.4.1 or older has no such page: those versions
+did not count.
+
 ## QA / provenance
 
 Every run writes `<output>/run_metadata.json` — regardless of `--skip-report` — recording:
@@ -97,7 +121,7 @@ Every run writes `<output>/run_metadata.json` — regardless of `--skip-report` 
 - the input folder, metadata file, classifier file, and output folder used
 - every input fastq file, grouped by sample
 - the QIIME2 framework version and every installed plugin's version (`qiime info`, captured at
-  run time)
+  run time), and the versions of ITSxpress and BBMap
 - every pipeline step: whether this run ran it or kept what an earlier run into the same output
   folder had produced (see [Resuming a run](Pipeline-Usage#resuming-a-run)), and when, in how long
   and with which `qiime2-its` version its output was actually produced
@@ -152,6 +176,8 @@ steps are computed.
   report_tables/                                  # every test result and curve in the report,
                                                    # as TSV (see above)
   logs/<step>.log                                 # complete output of each step that ran
+  its_reads/, size_filtered/                      # the reads after ITS extraction / size
+                                                   # filtering, as fastq (only with those steps)
   dada2_stats/, sample_frequencies/               # plain-text exports the report reads
   rep_seqs_export/dna-sequences.fasta             # plain-text FASTA the report reads for
                                                    # its sequence-length distribution

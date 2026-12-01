@@ -620,6 +620,76 @@ _SAMPLE_RUN_METADATA = {
 }
 
 
+class TestReadCountsTable:
+    DADA2 = ('sample-id\tinput\tfiltered\tpercentage of input passed filter\tdenoised\tmerged\t'
+             'percentage of input merged\tnon-chimeric\tpercentage of input non-chimeric\n'
+             '#q2:types\tnumeric\tnumeric\tnumeric\tnumeric\tnumeric\tnumeric\tnumeric\tnumeric\n'
+             'sampleA\t1200\t900\t75.0\t880\t700\t58.3\t600\t50.0\n'
+             'sampleB\t400\t300\t75.0\t290\t200\t50.0\t100\t25.0\n')
+
+    def _output(self, tmp_path, counts, dada2=DADA2):
+        out = tmp_path / 'output'
+        (out / 'report_tables').mkdir(parents=True)
+        (out / 'report_tables' / 'read_counts.tsv').write_text(counts)
+        if dada2:
+            (out / 'dada2_stats').mkdir()
+            (out / 'dada2_stats' / 'stats.tsv').write_text(dada2)
+        return out
+
+    def _table(self, out):
+        dada2 = report._dada2_summary_table(out)
+        return report._read_counts_table(out, dada2[0] if dada2 is not None else None)
+
+    def test_from_the_raw_reads_to_the_feature_table(self, tmp_path):
+        out = self._output(tmp_path, 'sample-id\tinput\tits_extracted\tsize_filtered\n'
+                                     'sampleA\t2000\t1500\t1200\nsampleB\t1000\t500\t400\n')
+        header, rows = self._table(out)
+        assert header == ['sample', 'raw reads', 'ITS extracted', 'size filtered', 'quality filtered', 'denoised',
+                          'merged', 'non-chimeric', '% of raw reads kept']
+        assert rows == [
+            ['sampleA', '2,000', '1,500', '1,200', '900', '880', '700', '600', '30.0'],
+            ['sampleB', '1,000', '500', '400', '300', '290', '200', '100', '10.0'],
+            ['All samples', '3,000', '2,000', '1,600', '1,200', '1,170', '900', '700', '23.3'],
+        ]
+
+    def test_only_the_steps_the_run_had(self, tmp_path):
+        """No ITS extraction, no size filter, single-end (DADA2 has no
+        "merged"): raw reads, then DADA2's."""
+        single_end = ('sample-id\tinput\tfiltered\tdenoised\tnon-chimeric\n'
+                      '#q2:types\tnumeric\tnumeric\tnumeric\tnumeric\nsampleA\t50\t40\t39\t30\n')
+        out = self._output(tmp_path, 'sample-id\tinput\nsampleA\t50\n', dada2=single_end)
+        header, rows = self._table(out)
+        assert header == ['sample', 'raw reads', 'quality filtered', 'denoised', 'non-chimeric', '% of raw reads kept']
+        assert rows == [['sampleA', '50', '40', '39', '30', '60.0']]  # one sample: no row of totals
+
+    def test_a_sample_that_lost_every_read_and_one_dada2_never_saw(self, tmp_path):
+        out = self._output(tmp_path, 'sample-id\tinput\tits_extracted\n'
+                                     'sampleA\t2000\t1500\nsampleB\t1000\t400\nsampleC\t0\t0\n')
+        _header, rows = self._table(out)
+        assert rows[2] == ['sampleC', '0', '0', '', '', '', '', '']
+        # A total only where every sample has a count: DADA2's columns have none for sampleC.
+        assert rows[3] == ['All samples', '3,000', '1,900', '', '', '', '', '']
+
+    def test_without_dada2_stats(self, tmp_path):
+        out = self._output(tmp_path, 'sample-id\tinput\tits_extracted\nsampleA\t2000\t1500\n', dada2=None)
+        assert self._table(out) == (['sample', 'raw reads', 'ITS extracted', '% of raw reads kept'],
+                                    [['sampleA', '2,000', '1,500', '75.0']])
+
+    def test_none_for_an_output_folder_without_the_counts(self, tmp_path):
+        """Written by a qiime2-its that didn't count: no page, not an error."""
+        out = tmp_path / 'output'
+        out.mkdir()
+        assert report._read_counts_table(out) is None
+
+    def test_the_page_comes_before_dada2s_own(self, tmp_path, mocker):
+        out = self._output(tmp_path, 'sample-id\tinput\tits_extracted\nsampleA\t2000\t1500\nsampleB\t900\t500\n')
+        metadata_path = tmp_path / 'metadata.tsv'
+        metadata_path.write_text('sample-id\tsite\nsampleA\tsiteA\nsampleB\tsiteB\n')
+        titles = _page_titles(mocker)
+        report.build_report(out, metadata_path)
+        assert titles.index('Reads after each step') + 1 == titles.index('DADA2 read retention')
+
+
 class TestRunMetadataRows:
     def test_run_info_rows_includes_key_qa_fields(self):
         rows = dict(report._run_info_rows(_SAMPLE_RUN_METADATA))
@@ -628,6 +698,12 @@ class TestRunMetadataRows:
         assert rows['Run duration'] == '2m30s'
         assert 'qiime2-its' in rows['Command invoked']
         assert rows['BBMap (bbduk.sh) version'] == '39.80'
+
+    def test_run_info_rows_show_the_itsxpress_version(self):
+        with_it = {'environment': {'itsxpress_version': '2.2.0'}}
+        assert dict(report._run_info_rows(with_it))['ITSxpress version'] == '2.2.0'
+        # Not installed, or a run_metadata.json from before it was recorded.
+        assert dict(report._run_info_rows(_SAMPLE_RUN_METADATA))['ITSxpress version'] == 'not installed'
 
     def test_blanked_user_and_host_read_as_not_recorded(self):
         """For a report meant to be shared: blanking both fields in

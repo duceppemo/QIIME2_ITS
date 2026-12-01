@@ -56,7 +56,6 @@ conda activate rachis-qiime2-$VERSION
 
 # 2. Install ITSxpress + BBMap into it, and this package:
 conda install -c bioconda -c conda-forge itsxpress bbmap
-qiime dev refresh-cache
 
 pip install qiime2-its
 
@@ -64,7 +63,8 @@ pip install qiime2-its
 qiime2-its \
     -i /input_folder/ -o /output_folder/ \
     -m qiime2_metadata.tsv -c classifier.qza \
-    -pe --extract-its2 --taxa Fungi
+    -pe --extract-its2 --taxa Fungi \
+    -t 16 -p 4          # 16 CPUs, 4 samples at a time
 ```
 
 Interrupted, or want to change a setting? Run it again into the same output folder: finished steps

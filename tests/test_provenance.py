@@ -151,6 +151,12 @@ class TestBuildRunMetadata:
     def test_bbmap_version_none_when_not_installed(self):
         assert self._build(bbduk_version_text=None)['environment']['bbmap_version'] is None
 
+    def test_records_the_itsxpress_version(self):
+        """The standalone command's: `qiime info` only lists it where the
+        plugin of the same package happens to be registered."""
+        assert self._build(itsxpress_version='2.2.0')['environment']['itsxpress_version'] == '2.2.0'
+        assert self._build()['environment']['itsxpress_version'] is None
+
     def test_carries_plugin_versions_through(self):
         assert self._build()['qiime2_plugins']['dada2'] == '2026.7.0'
 

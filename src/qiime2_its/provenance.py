@@ -99,7 +99,7 @@ def sample_file_manifest(sample_dict):
 def build_run_metadata(*, qiime2_its_version, command_line, start_time, end_time,
                         username, hostname, platform_string, conda_env, qiime_info_text,
                         bbduk_version_text, input_folder, metadata_file, classifier_file,
-                        output_folder, sample_dict, parameters, steps=()):
+                        output_folder, sample_dict, parameters, steps=(), itsxpress_version=None):
     """Assemble one JSON-serializable provenance record for this run.
 
     `start_time`/`end_time` are timezone-aware datetimes; `qiime_info_text`
@@ -107,7 +107,9 @@ def build_run_metadata(*, qiime2_its_version, command_line, start_time, end_time
     `bbduk_version_text` is `bbduk.sh --version`'s raw stderr, or None if it
     isn't installed (parsed via parse_bbduk_version() -- BBTools/BBMap is an
     external, non-QIIME2 dependency `qiime info` doesn't know about, only
-    needed for --min-len/--max-len); `parameters` is the run's CLI arguments
+    needed for --min-len/--max-len); `itsxpress_version` is the standalone
+    `itsxpress` command's (itsxpress_wrapper.version()), None if it isn't
+    installed -- it is only needed for --extract-its1/2; `parameters` is the run's CLI arguments
     as a plain dict (e.g. vars(argparse.Namespace)), stored as-is for exact
     reproducibility; `steps` is resume.StepRunner.summary(): for every
     pipeline step, whether this run ran it or kept what an earlier run into
@@ -133,6 +135,7 @@ def build_run_metadata(*, qiime2_its_version, command_line, start_time, end_time
             'qiime2_framework_version': qiime_info['system'].get('rachis version')
             or qiime_info['system'].get('q2cli version'),
             'bbmap_version': parse_bbduk_version(bbduk_version_text),
+            'itsxpress_version': itsxpress_version,
         },
         'qiime2_plugins': qiime_info['plugins'],
         'inputs': {

@@ -13,6 +13,13 @@ from qiime2_its.cli.pipeline import Pipeline, Settings, _safe_filename_component
 REQUIRED = ['-q', 'rachis-qiime2-2026.7', '-i', 'in/', '-o', 'out/', '-m', 'meta.tsv', '-c', 'clf.qza']
 
 
+@pytest.fixture(autouse=True)
+def itsxpress_version(mocker):
+    """Every run records the ITSxpress version: not by starting the real
+    `itsxpress` (seconds each time, where it is installed at all)."""
+    return mocker.patch('qiime2_its.cli.pipeline.itsxpress_wrapper.version', return_value='2.2.0')
+
+
 def test_requires_se_or_pe():
     parser = build_parser()
     with pytest.raises(SystemExit):
@@ -315,6 +322,21 @@ class TestPipelineChecks:
 
         with pytest.raises(ValueError, match='run=2'):
             pipeline.checks()
+
+    def test_its_extraction_requires_itsxpress_on_path(self, mocker, tmp_path, monkeypatch):
+        """ITSxpress is installed separately from QIIME2: without this, a
+        missing one fails inside a worker thread, once per sample."""
+        monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
+        mocker.patch('qiime2_its.env_checks.shutil.which', return_value=None)
+        pipeline = _make_pipeline(mocker, tmp_path, extract_its2=True)
+
+        with pytest.raises(EnvironmentError, match='"itsxpress" not found.*conda install'):
+            pipeline.checks()
+
+    def test_no_itsxpress_check_without_its_extraction(self, mocker, tmp_path, monkeypatch):
+        monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
+        mocker.patch('qiime2_its.env_checks.shutil.which', return_value=None)
+        _make_pipeline(mocker, tmp_path).checks()  # a 16S run needs neither ITSxpress nor BBDuk
 
     def test_no_bbduk_check_when_no_size_filtering_requested(self, mocker, tmp_path, monkeypatch):
         monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
@@ -675,7 +697,8 @@ class TestResume:
     is mocked, so each step's outputs are faked as empty files: what's
     tested is the dependencies the pipeline declares between its steps."""
 
-    ALL_CORE = {'import', 'demux_summary', 'dada2', 'export_biom', 'table_summary', 'seq_summary', 'phylogeny',
+    ALL_CORE = {'import', 'read_counts', 'demux_summary', 'dada2', 'export_biom', 'table_summary', 'seq_summary',
+                'phylogeny',
                 'core_diversity', 'rarefaction', 'taxonomy', 'taxonomy_biom', 'barplot', 'rarefaction_table',
                 'export_frequencies', 'export_dada2_stats'}
     # Everything computed from the core-metrics results...
@@ -700,7 +723,7 @@ class TestResume:
         mocker.patch('qiime2_its.cli.pipeline.size_filter.bbduk_version', return_value=None)
         # They read the exports QIIME2 would have written; tested in test_report_tables.py.
         for writer in ('write_rarefaction_table', 'write_alpha_tables', 'write_beta_table',
-                       'write_classifier_table'):
+                       'write_classifier_table', 'write_read_counts'):
             mocker.patch(f'qiime2_its.cli.pipeline.report_tables.{writer}')
 
         real_step = resume.StepRunner.step
@@ -781,7 +804,7 @@ class TestResume:
 
     def test_a_dada2_setting_keeps_the_import_and_redoes_the_rest(self, run):
         run()
-        assert run('--max-ee', '5') == (self.ALL_CORE | self.ADVANCED) - {'import', 'demux_summary'}
+        assert run('--max-ee', '5') == (self.ALL_CORE | self.ADVANCED) - {'import', 'read_counts', 'demux_summary'}
 
     def test_an_edited_metadata_file_keeps_denoising_phylogeny_and_taxonomy(self, run):
         run()
@@ -811,14 +834,77 @@ class TestResume:
         run()
         assert run('--restart') == self.ALL_CORE | self.ADVANCED
 
-    def test_switching_on_its_extraction_reimports_through_itsxpress(self, run, mocker):
-        mocker.patch('qiime2_its.cli.pipeline.itsxpress_wrapper.trim_single')
-        mocker.patch('qiime2_its.cli.pipeline.fastq_utils.remove_empties_se_parallel')
-        mocker.patch('qiime2_its.cli.pipeline.fastq_utils.strip_non_fastq_files')
+    @pytest.fixture
+    def its(self, mocker):
+        """ITSxpress and what follows it, mocked: (trim_parallel, remove_empties)."""
+        mocker.patch('qiime2_its.cli.pipeline.env_checks.check_executable')
+        return (mocker.patch('qiime2_its.cli.pipeline.itsxpress_wrapper.trim_parallel'),
+                mocker.patch('qiime2_its.cli.pipeline.fastq_utils.remove_empties_se_parallel'))
+
+    def test_its_extraction_trims_the_fastq_files_and_imports_once(self, run, its):
+        """Through 0.4.1: import, trim inside QIIME2 one sample after the
+        other, export, import again -- 2 h 33 min of a 3 h 24 min run."""
+        trim_parallel, remove_empties = its
+        out = run.tmp_path / 'out'
         run()
-        executed = run('--extract-its2')
-        assert {'import_raw', 'extract_its', 'export_reads', 'import', 'dada2'} <= executed
-        assert (run.tmp_path / 'out' / 'demux-seqs.qza').exists()
+        executed = run('--extract-its2', '-t', '8', '-p', '4')
+
+        assert {'extract_its', 'import', 'read_counts', 'dada2'} <= executed
+        assert not {'import_raw', 'export_reads'} & executed
+        samples, folder, region, taxa, cpu, parallel = trim_parallel.call_args.args
+        assert {sample: [path.name for path in reads] for sample, reads in samples.items()} == {
+            sample: [f'{sample}_bc_L001_R1_001.fastq.gz'] for sample in ('s1', 's2', 's3', 's4')}
+        assert (folder, region, taxa, cpu, parallel) == (out / 'its_reads', 'ITS2', 'Fungi', 8, 4)
+        remove_empties.assert_called_once()
+        assert run.wrapper.import_fastq_se.call_args.args == (out / 'its_reads', out / 'demux-seqs.qza')
+        assert not (out / 'raw-demux-seqs.qza').exists() and not (out / 'its-demux-seqs.qza').exists()
+
+    def test_another_itsxpress_redoes_the_extraction(self, run, its, itsxpress_version):
+        run('--extract-its2')
+        assert run('--extract-its2') == set()
+        itsxpress_version.return_value = '2.3.0'
+        assert {'extract_its', 'import', 'dada2'} <= run('--extract-its2')
+
+    def test_size_filtering_alone_reads_the_input_files(self, run, mocker):
+        """It used to take an import and an export to get from the input
+        fastq files to... fastq files BBDuk could read."""
+        mocker.patch('qiime2_its.cli.pipeline.env_checks.check_executable')
+        size_select = mocker.patch('qiime2_its.cli.pipeline.size_filter.size_select_se_parallel')
+        out = run.tmp_path / 'out'
+        executed = run('--min-len', '100')
+
+        assert {'size_filter', 'import'} <= executed and 'import_raw' not in executed
+        fastq_list, folder = size_select.call_args.args[:2]
+        assert sorted(path.name for path in fastq_list) == [f's{n}_bc_L001_R1_001.fastq.gz' for n in '1234']
+        assert all(path.parent == run.tmp_path / 'in' for path in fastq_list)
+        assert folder == out / 'size_filtered'
+        assert run.wrapper.import_fastq_se.call_args.args == (out / 'size_filtered', out / 'demux-seqs.qza')
+
+    def test_size_filtering_after_its_extraction_reads_the_trimmed_files(self, run, its, mocker, write_fastq):
+        size_select = mocker.patch('qiime2_its.cli.pipeline.size_filter.size_select_se_parallel')
+        out = run.tmp_path / 'out'
+        its[0].side_effect = lambda samples, folder, *args: [
+            write_fastq(folder.mkdir(parents=True, exist_ok=True) or folder / reads[0].name,
+                        [('@r', 'ACGT', 'IIII')], gz=True) for reads in samples.values()]
+        run('--extract-its2', '--max-len', '300')
+
+        fastq_list = size_select.call_args.args[0]
+        assert len(fastq_list) == 4 and all(path.parent == out / 'its_reads' for path in fastq_list)
+
+    @pytest.mark.parametrize('options, stages', [
+        ((), ['input']),
+        (('--extract-its2',), ['input', 'its_extracted']),
+        (('--min-len', '100'), ['input', 'size_filtered']),
+        (('--extract-its2', '--min-len', '100'), ['input', 'its_extracted', 'size_filtered']),
+    ])
+    def test_reads_are_counted_after_each_step_before_the_import(self, run, its, mocker, options, stages):
+        mocker.patch('qiime2_its.cli.pipeline.size_filter.size_select_se_parallel')
+        run(*options)
+        write_read_counts = pipeline_module.report_tables.write_read_counts
+        out, counted = write_read_counts.call_args.args
+        assert out == run.tmp_path / 'out'
+        assert [name for name, _samples in counted] == stages
+        assert sorted(counted[0][1]) == ['s1', 's2', 's3', 's4']  # the input files, by sample
 
     def test_skipping_the_advanced_stats_keeps_an_earlier_runs_while_still_valid(self, run):
         out = run.tmp_path / 'out'
@@ -842,16 +928,13 @@ class TestResume:
         assert (out / 'table-genus.qza').exists()
         assert run('--sampling-depth', '50') == self.FROM_DIVERSITY
 
-    def test_switching_off_its_extraction_removes_its_intermediates(self, run, mocker):
-        mocker.patch('qiime2_its.cli.pipeline.itsxpress_wrapper.trim_single')
-        mocker.patch('qiime2_its.cli.pipeline.fastq_utils.remove_empties_se_parallel')
-        mocker.patch('qiime2_its.cli.pipeline.fastq_utils.strip_non_fastq_files')
+    def test_switching_off_its_extraction_removes_its_intermediates(self, run, its):
         out = run.tmp_path / 'out'
         run('--extract-its2')
-        assert (out / 'its-demux-seqs.qza').exists()
-        run()
-        assert not (out / 'its-demux-seqs.qza').exists()
-        assert not (out / 'exported_reads').exists()
+        assert (out / 'its_reads').exists()
+        executed = run()
+        assert {'import', 'read_counts', 'dada2'} <= executed
+        assert not (out / 'its_reads').exists()
         assert (out / 'demux-seqs.qza').exists()
 
     def test_run_metadata_records_which_steps_were_kept(self, run):

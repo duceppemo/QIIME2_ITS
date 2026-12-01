@@ -36,7 +36,7 @@ src/qiime2_its/
   env_checks.py           conda-env/CPU/executable sanity checks
   qiime_wrapper.py         `qiime ...` subprocess command builders
   biom_utils.py            `biom ...` subprocess command builders + taxonomy-in-BIOM merging
-  itsxpress_wrapper.py     `qiime itsxpress ...` command builders
+  itsxpress_wrapper.py     standalone `itsxpress`, one sample per process, several at a time
   size_filter.py           bbduk.sh command builders
   taxonomy.py              NCBI taxdump parsing + lineage-string construction
   downloader.py            generic download + tar.gz extraction
@@ -80,6 +80,7 @@ Versions before 0.2 shipped as standalone scripts (`python qiime2_its.py ...`). 
 an installable package with console-script entry points instead: `qiime2-its`, `qiime2-its-rc`,
 `qiime2-its-train-unite`, `qiime2-its-train-ncbi`, and `qiime2-its-train-fasta` (`pip install -e .`
 from the repository root, inside your QIIME2 conda environment). Command-line flags are otherwise
-unchanged. ITS extraction now goes through the `qiime itsxpress` plugin instead of the old
-standalone `itsxpress` CLI — install it with `conda install -c bioconda -c conda-forge itsxpress`
-followed by `qiime dev refresh-cache` inside your QIIME2 environment.
+unchanged. ITS extraction went through the `qiime itsxpress` plugin from 0.2 to 0.4.1, and has
+since gone back to the standalone `itsxpress` command of the same package (ITSxpress 2.x), which
+lets several samples be trimmed at once — install it with
+`conda install -c bioconda -c conda-forge itsxpress` inside your QIIME2 environment.
