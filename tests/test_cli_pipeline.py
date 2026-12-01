@@ -104,6 +104,12 @@ class TestSettings:
         assert not (tmp_path / 'out').exists()
         assert pipeline.settings.paired is True
 
+    def test_classifier_jobs(self):
+        assert self._settings().classifier_jobs is None  # as many as fit: decided when the step runs
+        assert self._settings('--classifier-jobs', '6').classifier_jobs == 6
+        with pytest.raises(ValueError, match='--classifier-jobs must be at least 1'):
+            self._settings('--classifier-jobs', '0')
+
     def test_derived_values(self):
         settings = self._settings('--extract-its2', '--max-ee', '4', '-t', '1', '-p', '8')
         assert settings.paired is False
@@ -621,9 +627,9 @@ class TestAdvancedStatsFeedTheReportTables:
 
 
 class TestThreadsAreHonored:
-    def test_phylogeny_and_classification_use_the_requested_thread_count(self, mocker, tmp_path, monkeypatch):
-        """Regression test: both steps used to take every core on the
-        machine ('auto' / n_jobs=0) regardless of -t/--threads."""
+    def _run(self, mocker, tmp_path, monkeypatch, *extra, threads=2):
+        """A whole run with every external tool mocked; returns the mocked
+        qiime_wrapper."""
         monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
         parser = build_parser()
         fq = tmp_path / 'in' / 'sample_bc_L001_R1_001.fastq.gz'
@@ -635,18 +641,45 @@ class TestThreadsAreHonored:
         classifier = tmp_path / 'clf.qza'
         classifier.write_bytes(b'')
         args = parser.parse_args(['-q', 'rachis-qiime2-2026.7', '-i', str(fq.parent), '-o', str(tmp_path / 'out'),
-                                  '-m', str(metadata), '-c', str(classifier), '-se', '-t', '2',
-                                  '--skip-advanced-stats', '--skip-report'])
-        mocker.patch('qiime2_its.cli.pipeline.env_checks.clamp_cpu', return_value=2)
+                                  '-m', str(metadata), '-c', str(classifier), '-se', '-t', str(threads),
+                                  '--skip-advanced-stats', '--skip-report', *extra])
+        mocker.patch('qiime2_its.cli.pipeline.env_checks.clamp_cpu', return_value=threads)
         wrapper = mocker.patch('qiime2_its.cli.pipeline.qiime_wrapper')
         mocker.patch('qiime2_its.cli.pipeline.biom_utils')
         mocker.patch('qiime2_its.cli.pipeline.report_tables.write_rarefaction_table')
         mocker.patch.object(Pipeline, '_write_run_metadata')
 
         Pipeline(Settings.from_args(args)).run()
+        return wrapper
+
+    def test_phylogeny_and_classification_use_the_requested_thread_count(self, mocker, tmp_path, monkeypatch):
+        """Regression test: both steps used to take every core on the
+        machine ('auto' / n_jobs=0) regardless of -t/--threads."""
+        wrapper = self._run(mocker, tmp_path, monkeypatch)
 
         assert wrapper.phylogeny.call_args.kwargs['n_threads'] == 2
         assert wrapper.classify.call_args.kwargs['n_jobs'] == 2
+
+    def test_classification_uses_the_workers_that_fit_in_memory(self, mocker, tmp_path, monkeypatch, capsys):
+        """As many classifier workers as threads needed 230 GB with a full
+        UNITE classifier and -t 40: on a machine with the cores and not the
+        memory, the step was killed after hours of ITSxpress and DADA2."""
+        fit_jobs = mocker.patch('qiime2_its.cli.pipeline.classifier_memory.fit_jobs',
+                                return_value=(3, 'Taxonomy classification: 3 workers instead of the 16.'))
+        wrapper = self._run(mocker, tmp_path, monkeypatch, threads=16)
+
+        assert fit_jobs.call_args.args[0] == 16
+        assert fit_jobs.call_args.args[1].endswith('clf.qza') and fit_jobs.call_args.args[2].name == 'rep-seqs.qza'
+        assert wrapper.classify.call_args.kwargs['n_jobs'] == 3
+        assert wrapper.phylogeny.call_args.kwargs['n_threads'] == 16  # only classification is lowered
+        assert 'Taxonomy classification: 3 workers instead of the 16.' in capsys.readouterr().out
+
+    def test_classifier_jobs_is_used_as_given(self, mocker, tmp_path, monkeypatch):
+        fit_jobs = mocker.patch('qiime2_its.cli.pipeline.classifier_memory.fit_jobs')
+        wrapper = self._run(mocker, tmp_path, monkeypatch, '--classifier-jobs', '12', threads=4)
+
+        fit_jobs.assert_not_called()
+        assert wrapper.classify.call_args.kwargs['n_jobs'] == 12
 
 
 class TestWriteRunMetadata:

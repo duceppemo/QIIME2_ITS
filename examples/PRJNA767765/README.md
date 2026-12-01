@@ -45,9 +45,10 @@ THREADS=40 PARALLEL=10 bash $EX/04_run_pipeline.sh   # -> ./output/report.pdf
 
 The run behind `report.pdf` used `qiime2-its` 0.4.0 on QIIME2 2026.7, with 40 threads /
 10 parallel samples on a 64-core, 503 GB workstation: 3 h 24 min of step time in all, 2 h 33 min
-of it ITSxpress. The taxonomy step peaked at about 196 GB with those 40 threads -- one copy of
-the classifier per thread, so lower `THREADS` on a smaller machine. The exact command, parameters,
-tool versions and input files are on the report's own provenance pages.
+of it ITSxpress. The taxonomy step took 191 to 230 GB of memory with those 40 threads; see
+[Memory: taxonomy classification](https://github.com/duceppemo/QIIME2_ITS/wiki/Pipeline-Usage#memory-taxonomy-classification)
+for what it takes with fewer, and what the pipeline does when that much is not there. The exact
+command, parameters, tool versions and input files are on the report's own provenance pages.
 
 It is a **resumed** run, published as such. `systemd-oomd` killed the run 3 h 08 min in, at the
 taxonomy step, and again when it was simply started again (the cause, fixed in 0.4.1, is in the

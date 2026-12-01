@@ -6,10 +6,11 @@ Don't forget to activate your QIIME2 environment first. See
 ```
 usage: qiime2-its [-h] [-q rachis-qiime2-2026.7] -i /input_folder/ -o
                   /output_folder/ -m qiime2_metadata.tsv -c
-                  unite_classifier_qiime2.qza [-t 4] [-p 1] [-rc]
-                  [--min-len MIN_LEN] [--max-len MAX_LEN] [--seed 42]
-                  [--restart] (-se | -pe) [--extract-its1 | --extract-its2]
-                  [--taxa Fungi] [--max-ee 2.0] [--max-ee-r 2.0] [--trunc-q 2]
+                  unite_classifier_qiime2.qza [-t 4] [-p 1]
+                  [--classifier-jobs N] [-rc] [--min-len MIN_LEN]
+                  [--max-len MAX_LEN] [--seed 42] [--restart] (-se | -pe)
+                  [--extract-its1 | --extract-its2] [--taxa Fungi]
+                  [--max-ee 2.0] [--max-ee-r 2.0] [--trunc-q 2]
                   [--pooling-method {independent,pseudo}]
                   [--chimera-method {consensus,none}]
                   [--min-fold-parent-over-abundance 1.0] [--allow-one-off]
@@ -30,6 +31,7 @@ usage: qiime2-its [-h] [-q rachis-qiime2-2026.7] -i /input_folder/ -o
 | `-c`, `--classifier` | Classifier `.qza` — see [Building a classifier](Building-a-Classifier). Mandatory. |
 | `-t`, `--threads` | Number of CPUs. Default 4. |
 | `-p`, `--parallel-processes` | Samples to process in parallel (e.g. 16 threads / 4 processes = 4 threads/sample). Default 1. |
+| `--classifier-jobs` | Worker processes for taxonomy classification. Default: as many as `-t`, or fewer if that many would not fit in memory — see [Memory: taxonomy classification](#memory-taxonomy-classification). |
 | `-rc`, `--reverse_complement` | Reads are in reverse complement (e.g. sequenced 5.8S to 18S). |
 | `--min-len` / `--max-len` | Read-length filtering (needs `bbduk.sh` — see [Installation](Installation)). Default 0 (off). |
 | `-se` / `-pe` | Single-end or paired-end. Exactly one required. |
@@ -108,6 +110,43 @@ seed (as of 2026.7): the curves in `alpha-rarefaction.qzv` and the p-values in
 `beta-group-significance-*.qzv` still vary from run to run, in the second or third decimal. The
 report does not read either of them — see
 [where the report's numbers come from](Advanced-Stats-and-Report#where-the-reports-numbers-come-from).
+
+## Memory: taxonomy classification
+
+Taxonomy classification is the one step whose memory grows with the thread count. The classifier is
+loaded once and shared, and each worker process then makes working copies of its own. Measured with
+a full UNITE classifier (11.9 GB once unpacked; the `.qza` is 0.2 GB) and the 8752 sequences of the
+[worked example](Worked-Example):
+
+| Workers | 1 | 2 | 8 | 20 | 40 |
+|---|---|---|---|---|---|
+| Peak memory | 51 GB | 60 GB | 75 GB | 133 GB | 191–230 GB |
+| Time for the step | 6 min 21 s | 4 min 17 s | 3 min 39 s | 2 min 58 s | 3 min 10 s |
+
+More workers buy little time here -- loading the classifier is most of it -- and cost a lot of
+memory. Up to 0.4.1 the step always used as many workers as `-t`, and on a machine with many cores
+and less memory to match it was killed, after the hours of ITSxpress and DADA2 before it.
+
+Later versions estimate, from the size of the classifier and the number of sequences, how much
+memory the `-t` workers would need, compare it with what is available when the step starts, and
+use fewer workers if they would not fit -- only for this step. The run says so when it does:
+
+```
+Taxonomy classification: 12 workers instead of the 40 that -t allows. With this classifier 40
+workers are estimated to need 293 GB of memory, and 128 GB is available; 12 need about 127 GB.
+--classifier-jobs sets the number yourself.
+```
+
+- The estimate is fitted to the measurements above and errs on the high side (10 to 40% over them).
+  If you know your machine can take more, `--classifier-jobs N` uses exactly `N` workers and skips
+  the estimate.
+- "Available" is what Linux reports as available (free memory plus the file cache it can give
+  back), or what is left under the memory limit of the container or batch job the run is in,
+  whichever is less. Elsewhere than Linux nothing is estimated and `-t` workers are used.
+- One worker is the floor. If even that is estimated not to fit, the step still runs, and the note
+  says it may run out of memory: a full UNITE classifier needs about 50 GB however it is run.
+  What a classifier takes grows with the number of taxa it was trained on, so on a smaller machine
+  the way out is a classifier [built](Building-a-Classifier) from fewer of them.
 
 ## Logs
 
