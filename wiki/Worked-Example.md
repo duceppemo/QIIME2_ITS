@@ -5,7 +5,7 @@ production-scale run on public data -- 53 soil-fungi samples from NCBI BioProjec
 [PRJNA767765](https://www.ncbi.nlm.nih.gov/bioproject/PRJNA767765) -- and publishes everything:
 the scripts, the metadata, and the resulting report.
 
-**[Open the full PDF report (38 pages)](https://github.com/duceppemo/QIIME2_ITS/blob/master/examples/PRJNA767765/report.pdf)** ·
+**[Open the full PDF report (40 pages)](https://github.com/duceppemo/QIIME2_ITS/blob/master/examples/PRJNA767765/report.pdf)** ·
 [all the files](https://github.com/duceppemo/QIIME2_ITS/tree/master/examples/PRJNA767765)
 
 ## A look inside the report
@@ -18,6 +18,11 @@ the scripts, the metadata, and the resulting report.
 | **UPGMA sample clustering** from the same distance matrix, leaves colored like the PCoA. | **Genus-level composition** of every sample. |
 
 ![PERMANOVA table](https://raw.githubusercontent.com/duceppemo/QIIME2_ITS/master/examples/PRJNA767765/screenshots/permanova_table.png)
+
+![Reads after each step](https://raw.githubusercontent.com/duceppemo/QIIME2_ITS/master/examples/PRJNA767765/screenshots/read_counts.png)
+
+**Reads after each step**: how many reads each sample still has after ITS extraction and at every
+DADA2 stage, so a sample that ends with few shows where it lost them.
 
 The report also carries the run's full provenance (exact command, parameters, tool and plugin
 versions, input files), DADA2 read retention per sample, sequence-length and
@@ -57,20 +62,16 @@ qiime2-its \
     -pe --extract-its2 --taxa Fungi -t 40 -p 10
 ```
 
-The published run used `qiime2-its` 0.4.0 on QIIME2 2026.7 with 40 threads on a 64-core, 503 GB
-workstation: **3 h 24 min** of step time in all, 2 h 33 min of it ITSxpress. The taxonomy step
-took 191 to 230 GB of memory with those 40 threads; see
+The published run used `qiime2-its` 0.5.0 on QIIME2 2026.7 with 40 threads on a 64-core, 503 GB
+workstation: **1 h 20 min** from start to finish, 36 min of it ITSxpress
+([ten samples at a time](Pipeline-Usage#threads-and-parallel-samples--t-and--p), four threads
+each). Of the 11.25 million read pairs downloaded, ITSxpress found an ITS2 region in 7.81 million,
+and 6.07 million (53.9%) made it through DADA2 into the feature table. The taxonomy step
+took 194 GB of memory with those 40 threads; see
 [Memory: taxonomy classification](Pipeline-Usage#memory-taxonomy-classification) for what it takes
 with fewer, and what the pipeline does when that much is not there. Everything random in it is
 drawn with the default
 [`--seed`](Pipeline-Usage#reproducibility---seed), 42.
-
-It is a [resumed](Pipeline-Usage#resuming-a-run) run, published as such. `systemd-oomd` killed the
-run 3 h 08 min in, at the taxonomy step, and again when it was simply started again (the cause,
-fixed in 0.4.1, is in the [FAQ](Troubleshooting-FAQ)). The same command with
-`NUMPY_MADVISE_HUGEPAGE=0` exported then kept the 12 finished steps and did the remaining 15 in
-18 minutes. So the report's "Run information" page gives those 18 minutes, and its "Pipeline steps"
-page lists what was kept and how long each step took when it ran.
 
 | Script | What it does |
 |---|---|
