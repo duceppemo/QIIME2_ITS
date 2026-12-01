@@ -59,10 +59,13 @@ depth the classifier actually resolved for your dataset. If you still see this c
 `taxonomy.qzv`/`biom_table/taxonomy.tsv` to see how deep your actual assignments go.
 
 **Taxonomy classification runs out of memory.**
-`qiime feature-classifier classify-sklearn` runs `-t/--threads` worker processes, and each one holds
-its own copy of the classifier -- several GB each for a full UNITE classifier (about 196 GB at the
-peak with `-t 40` in the [worked example](Worked-Example)). Lower `-t` if the classification step
-gets killed; it is rarely the slow step anyway.
+`qiime feature-classifier classify-sklearn` shares the classifier between its worker processes, and
+each worker then makes working copies of its own: with a full UNITE classifier, about 50 GB for one
+worker and roughly 5 GB for each one more (191 to 230 GB with 40). Up to 0.4.1 the step used as many
+workers as `-t`: pass a lower `-t` if it gets killed. Later versions use fewer workers by themselves
+when `-t` of them would not fit in the available memory, and `--classifier-jobs` sets the number --
+see [Memory: taxonomy classification](Pipeline-Usage#memory-taxonomy-classification). When even one
+worker does not fit, the classifier is too large for the machine.
 
 **The run, and the terminal it was started from, vanish during taxonomy classification -- with
 plenty of memory free.**

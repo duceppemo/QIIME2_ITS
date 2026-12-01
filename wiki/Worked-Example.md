@@ -59,8 +59,10 @@ qiime2-its \
 
 The published run used `qiime2-its` 0.4.0 on QIIME2 2026.7 with 40 threads on a 64-core, 503 GB
 workstation: **3 h 24 min** of step time in all, 2 h 33 min of it ITSxpress. The taxonomy step
-peaked at about 196 GB with those 40 threads -- one copy of the classifier per thread, so lower
-`THREADS` on a smaller machine. Everything random in it is drawn with the default
+took 191 to 230 GB of memory with those 40 threads; see
+[Memory: taxonomy classification](Pipeline-Usage#memory-taxonomy-classification) for what it takes
+with fewer, and what the pipeline does when that much is not there. Everything random in it is
+drawn with the default
 [`--seed`](Pipeline-Usage#reproducibility---seed), 42.
 
 It is a [resumed](Pipeline-Usage#resuming-a-run) run, published as such. `systemd-oomd` killed the
