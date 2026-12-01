@@ -77,6 +77,19 @@ class TestEstimate:
         assert all(classifier_memory.estimate(n + 1, UNITE, SEQUENCES) > classifier_memory.estimate(n, UNITE, SEQUENCES)
                    for n in range(1, 64))
 
+    def test_workers_with_full_batches_are_counted_like_the_single_process(self):
+        """Nothing was measured there. With the measurements' small batches
+        5 copies of the probabilities fit; a worker with a batch of the
+        largest size is at its peak as long as the single process is,
+        which holds 7."""
+        table = UNITE / 2
+        row = table / 8192
+        fixed = 2 * UNITE + 2 * table
+        assert classifier_memory.estimate(2, UNITE, 40_000) == int(fixed + 7 * 40_000 * row)
+        assert classifier_memory.estimate(2, UNITE, 20_000) == int(fixed + 6 * 20_000 * row)  # half-full batches
+        small = classifier_memory.estimate(2, UNITE, 200)
+        assert int(fixed + 5 * 200 * row) <= small <= int(fixed + 5.02 * 200 * row)
+
     def test_a_temporary_folder_in_memory_adds_the_unpacked_classifier(self):
         """QIIME2 unpacks the artifact into the temporary folder to read
         it: 11.9 GB of file cache when measured -- of memory on a tmpfs."""
@@ -162,6 +175,11 @@ class TestAvailableMemory:
         self._cgroup_v1(tmp_path / 'cgroup' / 'memory' / 'user.slice', 9223372036854771712)
         assert classifier_memory.available_memory(proc, tmp_path / 'cgroup') == 2048 * 1024
 
+    def test_a_cgroup_named_in_another_encoding(self, tmp_path):
+        proc = self._proc(tmp_path, 2048)
+        (proc / 'self' / 'cgroup').write_bytes(b'0::/user.slice/t\xe2che\n')
+        assert classifier_memory.available_memory(proc, tmp_path / 'cgroup') == 2048 * 1024
+
     def test_unknown_where_there_is_nothing_to_read(self, tmp_path):
         assert classifier_memory.available_memory(tmp_path / 'no_proc', tmp_path / 'no_cgroup') is None
 
@@ -184,6 +202,24 @@ class TestTempIsInMemory:
         mounts = tmp_path / 'mounts'
         mounts.write_text(self.MOUNTS)
         assert classifier_memory.temp_is_in_memory(folder, mounts) is expected
+
+    def test_of_two_mounts_on_one_folder_the_last_is_the_one_in_effect(self, tmp_path):
+        """A cluster node with a tmpfs /tmp over which a job's prolog
+        mounts scratch from a disk -- or the other way round."""
+        mounts = tmp_path / 'mounts'
+        mounts.write_text('/dev/sda1 / ext4 rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n/dev/sda3 /tmp xfs rw 0 0\n')
+        assert classifier_memory.temp_is_in_memory('/tmp/job_7', mounts) is False
+        mounts.write_text('/dev/sda1 / ext4 rw 0 0\n/dev/sda3 /tmp xfs rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n')
+        assert classifier_memory.temp_is_in_memory('/tmp/job_7', mounts) is True
+
+    def test_a_mount_point_that_is_not_utf8(self, tmp_path):
+        """A share mounted on a folder named in Latin-1: reading the list
+        of mounts raised UnicodeDecodeError, and the taxonomy step failed
+        on it -- after DADA2, and again on every retry."""
+        mounts = tmp_path / 'mounts'
+        mounts.write_bytes(b'/dev/sda1 / ext4 rw 0 0\n//nas/donn\xe9es /mnt/donn\xe9es cifs rw 0 0\ntmpfs /run tmpfs rw 0 0\n')
+        assert classifier_memory.temp_is_in_memory('/run/user/1000', mounts) is True
+        assert classifier_memory.temp_is_in_memory('/tmp', mounts) is False
 
     def test_unknown_is_not_in_memory(self, tmp_path):
         assert classifier_memory.temp_is_in_memory('/tmp', tmp_path / 'no_mounts') is False
@@ -217,7 +253,10 @@ class TestFitJobs:
         """40 workers are estimated at 293 GB: the estimate is only some
         10% over what one or two workers were measured to take, and the
         measurements vary by as much."""
-        assert self.fit(40, 300)[0] < 40
+        n_jobs, note = self.fit(40, 300)
+        assert n_jobs < 40
+        # Said, or "need 293 GB, 300 GB is available, so fewer workers" reads as a mistake.
+        assert 'estimated to need 293 GB of memory; 300 GB is available, of which 270 GB is counted on' in note
         assert self.fit(40, 330) == (40, None)
 
     def test_fewer_workers_when_the_temporary_folder_is_memory(self):
@@ -247,15 +286,16 @@ class TestFitJobs:
         assert '32 GB is available' in note and 'may run out of memory' in note and 'instead of' not in note
 
     def test_when_nothing_fits_the_number_that_needs_least_is_used(self, monkeypatch):
-        """With some 16 to 21 thousand sequences one process, holding them
-        all at once, is estimated above two that share them: falling back
-        to one worker would pick the hungrier of the two."""
-        monkeypatch.setattr(classifier_memory, 'count_sequences', lambda qza: 20_000)
-        assert classifier_memory.estimate(1, UNITE, 20_000) > classifier_memory.estimate(2, UNITE, 20_000)
-        n_jobs, note = self.fit(8, 105)
+        """The estimate does not have to grow with the workers (with many
+        sequences, more workers mean smaller batches each): one worker is
+        not by definition what needs least."""
+        needs = {1: 120, 2: 110, 3: 130, 4: 140}
+        monkeypatch.setattr(classifier_memory, 'estimate', lambda n_jobs, *args: needs[n_jobs] * GB)
+        n_jobs, note = self.fit(4, 100)
         assert n_jobs == 2
-        assert '2 workers instead of the 8' in note and 'may run out of memory' in note
-        assert self.fit(8, 125)[0] == 2  # and when two fit and one does not, two it is
+        assert '2 workers instead of the 4' in note and 'may run out of memory' in note
+        assert self.fit(4, 125)[0] == 2  # and when two fit and one does not, two it is
+        assert self.fit(4, 150)[0] == 3  # the most that fit, not the first from the top that does not
 
     def test_nothing_to_estimate_from_changes_nothing(self, tmp_path):
         not_a_classifier = tmp_path / 'clf.qza'

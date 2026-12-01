@@ -132,13 +132,13 @@ memory the `-t` workers would need, compare it with what is available when the s
 use fewer workers if they would not fit -- only for this step. The run says so when it does:
 
 ```
-Taxonomy classification: 10 workers instead of the 40 that -t allows. With this classifier 40
-workers are estimated to need 293 GB of memory, and 128 GB is available; 10 workers are estimated
-at 115 GB. --classifier-jobs sets the number yourself.
+Taxonomy classification: 9 workers instead of the 40 that -t allows. With this classifier 40
+workers are estimated to need 293 GB of memory; 128 GB is available, of which 115 GB is counted
+on, and 9 workers are estimated at 110 GB. --classifier-jobs sets the number yourself.
 ```
 
 - The estimate is fitted to the measurements above and errs on the high side (10 to 40% over them),
-  and a tenth of the available memory is left out of the plan. If you know your machine can take
+  and only nine tenths of the available memory are counted on. If you know your machine can take
   more, `--classifier-jobs N` uses exactly `N` workers and skips the estimate.
 - "Available" is what Linux reports as available (free memory plus the file cache it can give
   back), or what is left under the memory limit of the container or batch job the run is in

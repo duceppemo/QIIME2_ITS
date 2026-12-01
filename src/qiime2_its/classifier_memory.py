@@ -15,7 +15,7 @@ user is told):
 
     workers       1     2     8    20    40
     measured     51    60    75   133   230    (191 in another run of 40)
-    estimate     56    67   103   174   293
+    estimate     56    70   104   175   293
 
 One worker is not much cheaper than two: without workers the whole
 classification happens at once in the one process.
@@ -27,6 +27,7 @@ are. For another kind it can be far off, in either direction.
 
 Whoever knows better than the estimate says so with --classifier-jobs.
 """
+import math
 import tempfile
 import zipfile
 from pathlib import Path
@@ -46,6 +47,11 @@ _FEATURES = 8192
 # q2-feature-classifier hands each worker the sequences in batches of
 # (sequences / workers), and never more than this many.
 _LARGEST_BATCH = 20000
+
+# Copies of the probabilities held at the same moment: by one process
+# (measured), and by workers with small batches (fitted to what was measured).
+_COPIES_AT_ONCE = 7
+_COPIES_STAGGERED = 5
 
 # The share of the available memory the step may be planned into. The
 # estimate is some 10% over what was measured with one or two workers, the
@@ -99,11 +105,17 @@ def _estimate(n_jobs, classifier_bytes, n_sequences):
     if n_jobs == 1:
         # One process: the classifier, and the probabilities with every
         # copy made while they are normalised, all at the same moment.
-        return int(classifier_bytes + 7 * probabilities)
-    # The classifier in the parent and the copy the workers share; the
-    # probabilities, whose copies the workers do not all hold at the same
-    # moment; and a working copy of a table per worker.
-    return int(2 * classifier_bytes + 5 * probabilities + n_jobs * table)
+        return int(classifier_bytes + _COPIES_AT_ONCE * probabilities)
+    # The classifier in the parent and the copy the workers share; a working
+    # copy of a table per worker; and the probabilities. With the small
+    # batches of the measurements the workers were not all holding every
+    # copy of theirs at the same moment (5 of the 7 fit what was measured).
+    # Nothing was measured with batches of the largest size, where each
+    # worker is at its peak for as long as the single process is: all 7 are
+    # counted there, and in proportion in between.
+    batch = min(math.ceil(n_sequences / n_jobs), _LARGEST_BATCH)
+    copies = _COPIES_STAGGERED + (_COPIES_AT_ONCE - _COPIES_STAGGERED) * batch / _LARGEST_BATCH
+    return int(2 * classifier_bytes + copies * probabilities + n_jobs * table)
 
 
 def available_memory(proc='/proc', cgroup_root='/sys/fs/cgroup'):
@@ -128,15 +140,17 @@ def temp_is_in_memory(folder=None, mounts='/proc/mounts'):
     try:
         folder = Path(folder if folder is not None else tempfile.gettempdir()).resolve()
         filesystem, longest = None, -1
-        for line in Path(mounts).read_text().splitlines():
+        for line in _text(Path(mounts)).splitlines():
             fields = line.split()
             if len(fields) < 3:
                 continue
             mount_point = Path(fields[1].replace('\\040', ' '))
-            if (mount_point == folder or mount_point in folder.parents) and len(mount_point.parts) > longest:
+            # >=: of two filesystems mounted on the same folder, the one in
+            # effect is the one mounted last, which is listed last.
+            if (mount_point == folder or mount_point in folder.parents) and len(mount_point.parts) >= longest:
                 filesystem, longest = fields[2], len(mount_point.parts)
         return filesystem == 'tmpfs'
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 
@@ -176,18 +190,27 @@ def fit_jobs(requested, classifier_qza, sequences_qza, available=None, temp_in_m
     def workers(count):
         return f'{count} worker{"" if count == 1 else "s"}'
 
+    # What the estimates were compared with, said: "needs 293 GB, 300 GB is
+    # available, so fewer workers" reads as a mistake.
+    counted_on = f'{_gb(available)} is available, of which {_gb(usable)} is counted on'
     if n_jobs < requested:
         note = (f'Taxonomy classification: {workers(n_jobs)} instead of the {requested} that -t allows. With '
                 f'this classifier {workers(requested)} are estimated to need {_gb(needed(requested))} of '
-                f'memory, and {_gb(available)} is available; {workers(n_jobs)} {"is" if n_jobs == 1 else "are"} '
-                f'estimated at {_gb(needed(n_jobs))}.')
+                f'memory; {counted_on}, and {workers(n_jobs)} {"is" if n_jobs == 1 else "are"} estimated at '
+                f'{_gb(needed(n_jobs))}.')
     else:
         note = (f'Taxonomy classification: {workers(n_jobs)}, estimated to need {_gb(needed(n_jobs))} of memory '
-                f'with this classifier, and {_gb(available)} is available.')
+                f'with this classifier; {counted_on}.')
     if not fitting:
         note += (' That is more than can be counted on: the step may run out of memory. A classifier built '
                  'from fewer taxa needs less.')
     return n_jobs, note + ' --classifier-jobs sets the number yourself.'
+
+
+def _text(path):
+    """A /proc or cgroup file, whatever bytes a mount point or a cgroup
+    name in it is made of: an estimate must not be what fails on them."""
+    return path.read_text(encoding='utf-8', errors='replace')
 
 
 def _gb(n_bytes):
@@ -214,7 +237,7 @@ def _member_size(qza, suffix):
 
 def _meminfo_available(meminfo):
     try:
-        for line in meminfo.read_text().splitlines():
+        for line in _text(meminfo).splitlines():
             if line.startswith('MemAvailable:'):
                 return int(line.split()[1]) * 1024
     except (OSError, ValueError, IndexError):
@@ -228,8 +251,8 @@ def _cgroup_headroom(proc, cgroup_root):
     hierarchy) and v1 (a hierarchy for memory, still the default on RHEL 8
     and older cluster nodes) are read."""
     try:
-        entries = [entry.split(':', 2) for entry in (proc / 'self' / 'cgroup').read_text().splitlines()]
-    except OSError:
+        entries = [entry.split(':', 2) for entry in _text(proc / 'self' / 'cgroup').splitlines()]
+    except (OSError, ValueError):
         return None
     headroom = None
     for entry in entries:
@@ -257,7 +280,7 @@ def _read_int(path):
     """The number in a cgroup file; None for "max", a missing file or a
     limit so large that it is none."""
     try:
-        text = path.read_text().strip()
+        text = _text(path).strip()
         value = None if text == 'max' else int(text)
     except (OSError, ValueError):
         return None
@@ -266,7 +289,7 @@ def _read_int(path):
 
 def _stat(path):
     try:
-        return {key: int(value) for key, value in (line.split() for line in path.read_text().splitlines())}
+        return {key: int(value) for key, value in (line.split() for line in _text(path).splitlines())}
     except (OSError, ValueError):
         return {}
 

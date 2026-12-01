@@ -284,7 +284,12 @@ class Pipeline:
             # the hours of ITSxpress and DADA2 are behind it by now.
             n_jobs = cfg.classifier_jobs
             if n_jobs is None:
-                n_jobs, note = classifier_memory.fit_jobs(cfg.cpu, cfg.classifier, repseq_qza)
+                try:
+                    n_jobs, note = classifier_memory.fit_jobs(cfg.cpu, cfg.classifier, repseq_qza)
+                except Exception as error:  # advice, whatever goes wrong with it: never what fails the step
+                    n_jobs, note = cfg.cpu, (f'Taxonomy classification: memory needs could not be estimated '
+                                             f'({type(error).__name__}: {error}); using the {cfg.cpu} workers '
+                                             f'that -t allows.')
                 if note:
                     print(note)
             qiime_wrapper.classify(cfg.classifier, repseq_qza, taxonomy_qza, n_jobs=n_jobs)

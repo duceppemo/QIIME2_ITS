@@ -674,6 +674,17 @@ class TestThreadsAreHonored:
         assert wrapper.phylogeny.call_args.kwargs['n_threads'] == 16  # only classification is lowered
         assert 'Taxonomy classification: 3 workers instead of the 16.' in capsys.readouterr().out
 
+    def test_an_estimate_that_fails_does_not_fail_the_step(self, mocker, tmp_path, monkeypatch, capsys):
+        """It is advice. Failing on it would fail the run after DADA2, and
+        again on every retry, for something the run can do without."""
+        mocker.patch('qiime2_its.cli.pipeline.classifier_memory.fit_jobs',
+                     side_effect=UnicodeDecodeError('utf-8', b'\xe9', 0, 1, 'invalid continuation byte'))
+        wrapper = self._run(mocker, tmp_path, monkeypatch, threads=16)
+
+        assert wrapper.classify.call_args.kwargs['n_jobs'] == 16
+        out = capsys.readouterr().out
+        assert 'memory needs could not be estimated (UnicodeDecodeError' in out and 'using the 16 workers' in out
+
     def test_classifier_jobs_is_used_as_given(self, mocker, tmp_path, monkeypatch):
         fit_jobs = mocker.patch('qiime2_its.cli.pipeline.classifier_memory.fit_jobs')
         wrapper = self._run(mocker, tmp_path, monkeypatch, '--classifier-jobs', '12', threads=4)
