@@ -64,8 +64,8 @@ peaked at about 196 GB with those 40 threads -- one copy of the classifier per t
 [`--seed`](Pipeline-Usage#reproducibility---seed), 42.
 
 It is a [resumed](Pipeline-Usage#resuming-a-run) run, published as such. `systemd-oomd` killed the
-run 3 h 08 min in, at the taxonomy step, and again when it was simply started again (the cause is in
-the [FAQ](Troubleshooting-FAQ)). The same command with
+run 3 h 08 min in, at the taxonomy step, and again when it was simply started again (the cause,
+fixed after 0.4.0, is in the [FAQ](Troubleshooting-FAQ)). The same command with
 `NUMPY_MADVISE_HUGEPAGE=0` exported then kept the 12 finished steps and did the remaining 15 in
 18 minutes. So the report's "Run information" page gives those 18 minutes, and its "Pipeline steps"
 page lists what was kept and how long each step took when it ran.

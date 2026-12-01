@@ -50,7 +50,7 @@ the classifier per thread, so lower `THREADS` on a smaller machine. The exact co
 tool versions and input files are on the report's own provenance pages.
 
 It is a **resumed** run, published as such. `systemd-oomd` killed the run 3 h 08 min in, at the
-taxonomy step, and again when it was simply started again (the cause is in the
+taxonomy step, and again when it was simply started again (the cause, fixed after 0.4.0, is in the
 [FAQ](https://github.com/duceppemo/QIIME2_ITS/wiki/Troubleshooting-FAQ)). The same command with
 `NUMPY_MADVISE_HUGEPAGE=0` exported then kept the 12 finished steps and did the remaining 15 in
 18 minutes. So the report's "Run information" page gives those 18 minutes, and its "Pipeline

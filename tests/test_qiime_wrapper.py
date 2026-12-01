@@ -196,6 +196,29 @@ def test_classify(mock_run):
                     '--i-reads', 'rep.qza', '--o-classification', 'taxo.qza']
 
 
+def test_classify_turns_off_numpy_huge_pages(mock_run, mocker, monkeypatch):
+    """Regression test: with numpy asking for huge pages, classification
+    stalled on fragmented memory until systemd-oomd killed the run -- and
+    the terminal it was started from -- with memory to spare."""
+    monkeypatch.delenv('NUMPY_MADVISE_HUGEPAGE', raising=False)
+    monkeypatch.setenv('SOME_OTHER_VARIABLE', 'kept')
+    noted = mocker.patch('qiime2_its.qiime_wrapper.steplog.command')
+    qiime_wrapper.classify('clf.qza', 'rep.qza', 'taxo.qza')
+    env = mock_run.call_args.kwargs['env']
+    assert env['NUMPY_MADVISE_HUGEPAGE'] == '0'
+    assert env['SOME_OTHER_VARIABLE'] == 'kept'
+    assert mock_run.call_args.kwargs['check'] is True
+    noted.assert_called_once_with(mock_run.call_args.args[0], env={'NUMPY_MADVISE_HUGEPAGE': '0'})
+
+
+def test_classify_leaves_an_exported_huge_page_setting_alone(mock_run, mocker, monkeypatch):
+    monkeypatch.setenv('NUMPY_MADVISE_HUGEPAGE', '1')
+    noted = mocker.patch('qiime2_its.qiime_wrapper.steplog.command')
+    qiime_wrapper.classify('clf.qza', 'rep.qza', 'taxo.qza')
+    assert mock_run.call_args.kwargs['env']['NUMPY_MADVISE_HUGEPAGE'] == '1'
+    assert noted.call_args.kwargs['env'] == {'NUMPY_MADVISE_HUGEPAGE': '1'}
+
+
 def test_alpha_group_significance(mock_run):
     qiime_wrapper.alpha_group_significance('shannon.qza', 'meta.tsv', 'out.qzv')
     cmd = mock_run.call_args.args[0]

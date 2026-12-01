@@ -4,14 +4,23 @@ Every function builds one `qiime ...` command and runs it with
 `subprocess.run(cmd, check=True)` so a failed step stops the pipeline instead
 of being silently ignored.
 """
+import os
 import subprocess
 
 from qiime2_its import steplog
 
 
-def _run(cmd):
-    steplog.command(cmd)
-    subprocess.run(cmd, check=True)
+def _run(cmd, env_defaults=None):
+    """`env_defaults`: environment variables this command needs set, given
+    to it unless the environment the pipeline was started in already sets
+    them -- whoever exported one meant it."""
+    if not env_defaults:
+        steplog.command(cmd)
+        subprocess.run(cmd, check=True)
+        return
+    env = {**env_defaults, **os.environ}
+    steplog.command(cmd, env={name: env[name] for name in env_defaults})
+    subprocess.run(cmd, check=True, env=env)
 
 
 # --- Import / sequence & taxonomy prep, shared by all classifier trainers ---
@@ -202,13 +211,23 @@ def rarefaction(metadata_file, rooted_tree_qza, table_qza, rare_qzv, max_depth=4
 
 def classify(classifier_qza, repseqs_qza, taxonomy_qza, n_jobs=0):
     """`n_jobs`: 0 uses all CPUs, 1 disables parallelism (q2-feature-classifier's
-    own convention -- unlike scikit-learn, it does not accept -1 for "all")."""
+    own convention -- unlike scikit-learn, it does not accept -1 for "all").
+
+    Runs with NUMPY_MADVISE_HUGEPAGE=0. numpy asks the kernel to back its
+    large arrays with 2 MB huge pages, and this step allocates tens of GB of
+    them per run. On a machine whose free memory is fragmented (weeks of
+    uptime, a full page cache) the kernel then stalls every such allocation
+    to defragment -- memory pressure with memory to spare, which
+    systemd-oomd answers by killing the run and the terminal it was started
+    from. Seen with a full UNITE classifier on a 503 GB workstation: killed
+    at 47 GB with huge pages requested, 196 GB peak and no stall without.
+    """
     cmd = ['qiime', 'feature-classifier', 'classify-sklearn',
            '--p-n-jobs', str(n_jobs),
            '--i-classifier', str(classifier_qza),
            '--i-reads', str(repseqs_qza),
            '--o-classification', str(taxonomy_qza)]
-    _run(cmd)
+    _run(cmd, env_defaults={'NUMPY_MADVISE_HUGEPAGE': '0'})
 
 
 def taxa_barplot(table_qza, taxonomy_qza, metadata_file, output_qzv):

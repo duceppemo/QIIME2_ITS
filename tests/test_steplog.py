@@ -50,6 +50,13 @@ class TestTeeOutput:
         assert '# a note' in log
         assert 'qiime' not in stdout + stderr and 'a note' not in stdout + stderr
 
+    def test_a_command_is_logged_with_the_environment_it_is_given(self, tmp_path):
+        _stdout, _stderr, log = _run(tmp_path, '''
+            with steplog.tee_output(log_path):
+                steplog.command(['qiime', 'info'], env={'NUMPY_MADVISE_HUGEPAGE': '0', 'NAME': 'two words'})
+        ''')
+        assert "$ NUMPY_MADVISE_HUGEPAGE=0 NAME='two words' qiime info" in log
+
     def test_notes_outside_a_step_go_nowhere(self, tmp_path):
         stdout, stderr, log = _run(tmp_path, '''
             steplog.command(['qiime', 'info'])
