@@ -42,9 +42,12 @@ _CHUNK = 65536
 _active = None  # the _Tee of the step being run, if any
 
 
-def command(cmd):
-    """Note in the current step's log (only there) the command about to run."""
-    note('$ ' + shlex.join(str(part) for part in cmd))
+def command(cmd, env=None):
+    """Note in the current step's log (only there) the command about to run,
+    preceded shell-style by the environment variables (`env`, a dict) it is
+    given on top of the pipeline's own."""
+    assignments = [f'{name}={shlex.quote(str(value))}' for name, value in (env or {}).items()]
+    note('$ ' + ' '.join(assignments + [shlex.join(str(part) for part in cmd)]))
 
 
 def note(text):
