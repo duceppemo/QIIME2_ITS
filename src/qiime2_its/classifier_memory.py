@@ -15,13 +15,19 @@ user is told):
 
     workers       1     2     8    20    40
     measured     51    60    75   133   230    (191 in another run of 40)
-    estimate     56    68   103   175   293
+    estimate     56    67   103   174   293
 
 One worker is not much cheaper than two: without workers the whole
 classification happens at once in the one process.
 
+What the estimate takes for granted: a naive-Bayes classifier built with
+q2-feature-classifier's default feature extraction (see _FEATURES), which
+is what the qiime2-its-train-* commands and the pre-trained classifiers
+are. For another kind it can be far off, in either direction.
+
 Whoever knows better than the estimate says so with --classifier-jobs.
 """
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -40,6 +46,15 @@ _FEATURES = 8192
 # q2-feature-classifier hands each worker the sequences in batches of
 # (sequences / workers), and never more than this many.
 _LARGEST_BATCH = 20000
+
+# The share of the available memory the step may be planned into. The
+# estimate is some 10% over what was measured with one or two workers, the
+# measurements themselves vary by as much from run to run, and the machine
+# is rarely doing nothing else.
+_USABLE = 0.9
+
+# cgroup v1 writes "no limit" as the largest page-aligned 64-bit number.
+_NO_LIMIT = 1 << 60
 
 GB = 1024 ** 3
 
@@ -64,8 +79,17 @@ def count_sequences(sequences_qza):
         return None
 
 
-def estimate(n_jobs, classifier_bytes, n_sequences):
-    """Bytes of memory `n_jobs` workers are expected to need, at most."""
+def estimate(n_jobs, classifier_bytes, n_sequences, temp_in_memory=False):
+    """Bytes of memory `n_jobs` workers are expected to need, at most.
+
+    `temp_in_memory`: the temporary folder is a tmpfs (see
+    temp_is_in_memory()), where the classifier QIIME2 unpacks to read it
+    takes memory too.
+    """
+    return _estimate(n_jobs, classifier_bytes, n_sequences) + (classifier_bytes if temp_in_memory else 0)
+
+
+def _estimate(n_jobs, classifier_bytes, n_sequences):
     n_jobs = max(n_jobs, 1)
     table = classifier_bytes / _TABLES
     # One row per sequence being classified at that moment. The sequences
@@ -87,20 +111,43 @@ def available_memory(proc='/proc', cgroup_root='/sys/fs/cgroup'):
     cannot be told (anything but Linux).
 
     The smaller of what the kernel calls available and what is left under
-    the memory limit of the cgroup this process is in -- inside a container
-    or a batch job, the machine's memory is not what the job may use.
+    the memory limit of the cgroup this process is in (v1 or v2) -- inside
+    a container or a batch job, the machine's memory is not what the job
+    may use.
     """
     limits = [_meminfo_available(Path(proc) / 'meminfo'), _cgroup_headroom(Path(proc), Path(cgroup_root))]
     limits = [limit for limit in limits if limit is not None]
     return min(limits) if limits else None
 
 
-def fit_jobs(requested, classifier_qza, sequences_qza, available=None):
+def temp_is_in_memory(folder=None, mounts='/proc/mounts'):
+    """Whether `folder` (default: where temporary files go, which is where
+    QIIME2 unpacks an artifact to read it) is on a tmpfs: /tmp is one on
+    Fedora, on Debian 13 and on many cluster nodes, and what is written
+    there is memory, not disk."""
+    try:
+        folder = Path(folder if folder is not None else tempfile.gettempdir()).resolve()
+        filesystem, longest = None, -1
+        for line in Path(mounts).read_text().splitlines():
+            fields = line.split()
+            if len(fields) < 3:
+                continue
+            mount_point = Path(fields[1].replace('\\040', ' '))
+            if (mount_point == folder or mount_point in folder.parents) and len(mount_point.parts) > longest:
+                filesystem, longest = fields[2], len(mount_point.parts)
+        return filesystem == 'tmpfs'
+    except OSError:
+        return False
+
+
+def fit_jobs(requested, classifier_qza, sequences_qza, available=None, temp_in_memory=None):
     """The number of workers to classify with: `requested`, or fewer if the
-    estimate for `requested` is more than the memory available.
+    estimate for `requested` is more than can be counted on -- nine tenths
+    of the memory available.
 
     Returns (n_jobs, note): `note` is what to tell the user when the number
-    was lowered, or when even one worker looks like too much; None
+    was lowered, or when no number of workers fits (the step is then run
+    with the number that needs least, and may run out of memory); None
     otherwise. With nothing to estimate from (an unreadable classifier, no
     way to tell the available memory), `requested` is returned as is.
     """
@@ -108,23 +155,39 @@ def fit_jobs(requested, classifier_qza, sequences_qza, available=None):
     n_sequences = count_sequences(sequences_qza)
     if available is None:
         available = available_memory()
-    if requested <= 1 or not classifier_bytes or n_sequences is None or available is None:
+    if requested < 1 or not classifier_bytes or n_sequences is None or available is None:
         return requested, None
-    if estimate(requested, classifier_bytes, n_sequences) <= available:
+    if temp_in_memory is None:
+        temp_in_memory = temp_is_in_memory()
+
+    def needed(n_jobs):
+        return estimate(n_jobs, classifier_bytes, n_sequences, temp_in_memory)
+
+    usable = _USABLE * available
+    if needed(requested) <= usable:
         return requested, None
 
-    n_jobs = requested
-    while n_jobs > 1 and estimate(n_jobs, classifier_bytes, n_sequences) > available:
-        n_jobs -= 1
-    needed = estimate(n_jobs, classifier_bytes, n_sequences)
-    note = (f'Taxonomy classification: {n_jobs} worker{"s" if n_jobs > 1 else ""} instead of the {requested} '
-            f'that -t allows. With this classifier {requested} workers are estimated to need '
-            f'{_gb(estimate(requested, classifier_bytes, n_sequences))} of memory, and {_gb(available)} is '
-            f'available; {n_jobs} need{"s" if n_jobs == 1 else ""} about {_gb(needed)}.')
-    if needed > available:
-        note += ' That is still more than is available: the step may run out of memory.'
-    note += ' --classifier-jobs sets the number yourself.'
-    return n_jobs, note
+    # The most workers that fit; if none does, the number that needs least
+    # (not always one: with enough sequences, one process holding them all
+    # at once is estimated above two that share them).
+    fitting = [n_jobs for n_jobs in range(requested, 0, -1) if needed(n_jobs) <= usable]
+    n_jobs = fitting[0] if fitting else min(range(1, requested + 1), key=needed)
+
+    def workers(count):
+        return f'{count} worker{"" if count == 1 else "s"}'
+
+    if n_jobs < requested:
+        note = (f'Taxonomy classification: {workers(n_jobs)} instead of the {requested} that -t allows. With '
+                f'this classifier {workers(requested)} are estimated to need {_gb(needed(requested))} of '
+                f'memory, and {_gb(available)} is available; {workers(n_jobs)} {"is" if n_jobs == 1 else "are"} '
+                f'estimated at {_gb(needed(n_jobs))}.')
+    else:
+        note = (f'Taxonomy classification: {workers(n_jobs)}, estimated to need {_gb(needed(n_jobs))} of memory '
+                f'with this classifier, and {_gb(available)} is available.')
+    if not fitting:
+        note += (' That is more than can be counted on: the step may run out of memory. A classifier built '
+                 'from fewer taxa needs less.')
+    return n_jobs, note + ' --classifier-jobs sets the number yourself.'
 
 
 def _gb(n_bytes):
@@ -160,35 +223,71 @@ def _meminfo_available(meminfo):
 
 
 def _cgroup_headroom(proc, cgroup_root):
-    """What is left under the tightest memory.max between this process's
-    cgroup and the root (cgroup v2), or None if there is no limit."""
+    """What is left under the tightest memory limit between this process's
+    cgroup and the root, or None if there is no limit. Both cgroup v2 (one
+    hierarchy) and v1 (a hierarchy for memory, still the default on RHEL 8
+    and older cluster nodes) are read."""
     try:
-        entries = (proc / 'self' / 'cgroup').read_text().splitlines()
+        entries = [entry.split(':', 2) for entry in (proc / 'self' / 'cgroup').read_text().splitlines()]
     except OSError:
         return None
-    relative = next((entry[3:] for entry in entries if entry.startswith('0::')), None)
-    if relative is None:
-        return None
     headroom = None
-    folder = cgroup_root / relative.lstrip('/')
-    while True:
-        left = _cgroup_left(folder)
-        if left is not None:
-            headroom = left if headroom is None else min(headroom, left)
-        if folder == cgroup_root or cgroup_root not in folder.parents:
-            return headroom
-        folder = folder.parent
+    for entry in entries:
+        if len(entry) != 3:
+            continue
+        _hierarchy, controllers, relative = entry
+        if controllers == '':
+            root, left = cgroup_root, _cgroup_v2_left
+        elif 'memory' in controllers.split(','):
+            root, left = cgroup_root / 'memory', _cgroup_v1_left
+        else:
+            continue
+        folder = root / relative.lstrip('/')
+        while True:
+            here = left(folder)
+            if here is not None:
+                headroom = here if headroom is None else min(headroom, here)
+            if folder == root or root not in folder.parents:
+                break
+            folder = folder.parent
+    return headroom
 
 
-def _cgroup_left(folder):
+def _read_int(path):
+    """The number in a cgroup file; None for "max", a missing file or a
+    limit so large that it is none."""
     try:
-        limit = (folder / 'memory.max').read_text().strip()
-        if limit == 'max':
-            return None
-        used = int((folder / 'memory.current').read_text())
-        stat = dict(line.split() for line in (folder / 'memory.stat').read_text().splitlines())
-        # The page cache counts as used, and is given back when asked for.
-        reclaimable = int(stat.get('inactive_file', 0)) + int(stat.get('active_file', 0))
-        return max(int(limit) - used + reclaimable, 0)
+        text = path.read_text().strip()
+        value = None if text == 'max' else int(text)
     except (OSError, ValueError):
         return None
+    return None if value is None or value >= _NO_LIMIT else value
+
+
+def _stat(path):
+    try:
+        return {key: int(value) for key, value in (line.split() for line in path.read_text().splitlines())}
+    except (OSError, ValueError):
+        return {}
+
+
+def _cgroup_v2_left(folder):
+    # memory.high is a limit too: above it the cgroup is not killed but
+    # throttled into reclaiming, which for this step comes to the same.
+    limits = [limit for limit in (_read_int(folder / 'memory.max'), _read_int(folder / 'memory.high'))
+              if limit is not None]
+    used = _read_int(folder / 'memory.current')
+    if not limits or used is None:
+        return None
+    stat = _stat(folder / 'memory.stat')
+    # The page cache counts as used, and is given back when asked for.
+    return max(min(limits) - used + stat.get('inactive_file', 0) + stat.get('active_file', 0), 0)
+
+
+def _cgroup_v1_left(folder):
+    limit = _read_int(folder / 'memory.limit_in_bytes')
+    used = _read_int(folder / 'memory.usage_in_bytes')
+    if limit is None or used is None:
+        return None
+    stat = _stat(folder / 'memory.stat')
+    return max(limit - used + stat.get('total_inactive_file', 0) + stat.get('total_active_file', 0), 0)

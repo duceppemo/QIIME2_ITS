@@ -77,6 +77,12 @@ class TestEstimate:
         assert all(classifier_memory.estimate(n + 1, UNITE, SEQUENCES) > classifier_memory.estimate(n, UNITE, SEQUENCES)
                    for n in range(1, 64))
 
+    def test_a_temporary_folder_in_memory_adds_the_unpacked_classifier(self):
+        """QIIME2 unpacks the artifact into the temporary folder to read
+        it: 11.9 GB of file cache when measured -- of memory on a tmpfs."""
+        on_disk = classifier_memory.estimate(8, UNITE, SEQUENCES)
+        assert classifier_memory.estimate(8, UNITE, SEQUENCES, temp_in_memory=True) == on_disk + UNITE
+
     def test_sequences_beyond_the_largest_batch_are_not_classified_at_once(self):
         """q2-feature-classifier never gives a worker more than 20000
         sequences at a time: a million sequences need no more memory than
@@ -121,8 +127,66 @@ class TestAvailableMemory:
         self._cgroup(tmp_path / 'cgroup' / 'batch' / 'job_7', 'max')
         assert classifier_memory.available_memory(proc, tmp_path / 'cgroup') == 3 * GB
 
+    def test_memory_high_is_a_limit_too(self, tmp_path):
+        """systemd's MemoryHigh=, Kubernetes memory QoS: nothing is killed
+        above it, the job is throttled into reclaiming -- and stalls."""
+        proc = self._proc(tmp_path, 64 * 1024 * 1024, cgroup='/job')
+        self._cgroup(tmp_path / 'cgroup' / 'job', 'max', current=1 * GB)
+        (tmp_path / 'cgroup' / 'job' / 'memory.high').write_text(f'{6 * GB}\n')
+        assert classifier_memory.available_memory(proc, tmp_path / 'cgroup') == 5 * GB
+        (tmp_path / 'cgroup' / 'job' / 'memory.high').write_text('max\n')
+        assert classifier_memory.available_memory(proc, tmp_path / 'cgroup') == 64 * GB
+
+    def _cgroup_v1(self, folder, limit, usage=0, file_cache=0):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'memory.limit_in_bytes').write_text(f'{limit}\n')
+        (folder / 'memory.usage_in_bytes').write_text(f'{usage}\n')
+        (folder / 'memory.stat').write_text(f'cache 5\ntotal_inactive_file {file_cache}\ntotal_active_file 0\n')
+
+    def test_a_cgroup_v1_limit(self, tmp_path):
+        """Still what a Slurm job gets on RHEL 8 and older nodes: the limit
+        went unseen, and a 64 GB job on a 512 GB node was planned for 512."""
+        proc = self._proc(tmp_path, 512 * 1024 * 1024)
+        (proc / 'self' / 'cgroup').write_text('12:cpu,cpuacct:/slurm/uid_1000\n'
+                                              '5:memory:/slurm/uid_1000/job_7/step_batch\n'
+                                              '1:name=systemd:/system.slice/slurmd.service\n')
+        memory = tmp_path / 'cgroup' / 'memory'
+        self._cgroup_v1(memory / 'slurm' / 'uid_1000' / 'job_7', 64 * GB, usage=10 * GB, file_cache=4 * GB)
+        self._cgroup_v1(memory / 'slurm' / 'uid_1000' / 'job_7' / 'step_batch', 9223372036854771712)
+        self._cgroup_v1(memory, 9223372036854771712)
+        assert classifier_memory.available_memory(proc, tmp_path / 'cgroup') == 58 * GB
+
+    def test_cgroup_v1_without_a_limit_changes_nothing(self, tmp_path):
+        proc = self._proc(tmp_path, 2048)
+        (proc / 'self' / 'cgroup').write_text('5:memory:/user.slice\n')
+        self._cgroup_v1(tmp_path / 'cgroup' / 'memory' / 'user.slice', 9223372036854771712)
+        assert classifier_memory.available_memory(proc, tmp_path / 'cgroup') == 2048 * 1024
+
     def test_unknown_where_there_is_nothing_to_read(self, tmp_path):
         assert classifier_memory.available_memory(tmp_path / 'no_proc', tmp_path / 'no_cgroup') is None
+
+
+class TestTempIsInMemory:
+    MOUNTS = ('/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n'
+              'tmpfs /run tmpfs rw,nosuid 0 0\n'
+              'tmpfs /scratch/in\\040memory tmpfs rw 0 0\n'
+              '/dev/sdb1 /run/media/disk ext4 rw 0 0\n')
+
+    @pytest.mark.parametrize('folder, expected', [
+        ('/tmp', False),
+        ('/run/user/1000/job', True),
+        ('/run', True),
+        ('/run/media/disk/tmp', False),  # the innermost mount decides
+        ('/scratch/in memory/x', True),
+        ('/runner/tmp', False),          # not under /run
+    ])
+    def test_the_filesystem_the_folder_is_on(self, tmp_path, folder, expected):
+        mounts = tmp_path / 'mounts'
+        mounts.write_text(self.MOUNTS)
+        assert classifier_memory.temp_is_in_memory(folder, mounts) is expected
+
+    def test_unknown_is_not_in_memory(self, tmp_path):
+        assert classifier_memory.temp_is_in_memory('/tmp', tmp_path / 'no_mounts') is False
 
 
 class TestFitJobs:
@@ -132,8 +196,9 @@ class TestFitJobs:
         self.sequences = sequences
         monkeypatch.setattr(classifier_memory, '_member_size', size)
 
-    def fit(self, requested, available_gb):
-        return classifier_memory.fit_jobs(requested, self.classifier, self.sequences, available=available_gb * GB)
+    def fit(self, requested, available_gb, temp_in_memory=False):
+        return classifier_memory.fit_jobs(requested, self.classifier, self.sequences, available=available_gb * GB,
+                                          temp_in_memory=temp_in_memory)
 
     def test_enough_memory_changes_nothing(self):
         assert self.fit(40, 500) == (40, None)
@@ -141,16 +206,29 @@ class TestFitJobs:
     def test_fewer_workers_when_they_would_not_fit(self):
         n_jobs, note = self.fit(40, 128)
         assert 1 < n_jobs < 40
-        assert classifier_memory.estimate(n_jobs, UNITE, SEQUENCES) <= 128 * GB
-        assert classifier_memory.estimate(n_jobs + 1, UNITE, SEQUENCES) > 128 * GB  # no fewer than needed
+        usable = 0.9 * 128 * GB  # a tenth is left to everything else
+        assert classifier_memory.estimate(n_jobs, UNITE, SEQUENCES) <= usable
+        assert classifier_memory.estimate(n_jobs + 1, UNITE, SEQUENCES) > usable  # no fewer than needed
         assert f'{n_jobs} workers instead of the 40' in note
         assert '128 GB is available' in note and '--classifier-jobs' in note
         assert 'may run out of memory' not in note
 
+    def test_a_tenth_of_the_memory_is_not_planned_into(self):
+        """40 workers are estimated at 293 GB: the estimate is only some
+        10% over what one or two workers were measured to take, and the
+        measurements vary by as much."""
+        assert self.fit(40, 300)[0] < 40
+        assert self.fit(40, 330) == (40, None)
+
+    def test_fewer_workers_when_the_temporary_folder_is_memory(self):
+        assert self.fit(40, 330, temp_in_memory=True)[0] < 40
+        assert self.fit(40, 128, temp_in_memory=True)[0] < self.fit(40, 128)[0]
+
     def test_one_worker_when_two_would_not_fit(self):
-        n_jobs, note = self.fit(16, 60)
+        n_jobs, note = self.fit(16, 64)
         assert n_jobs == 1
-        assert '1 worker instead of the 16' in note and 'may run out of memory' not in note
+        assert '1 worker instead of the 16' in note and '1 worker is estimated at 56 GB' in note
+        assert 'may run out of memory' not in note
 
     def test_says_so_when_even_one_worker_is_too_many(self):
         """Still runs: the estimate errs on the high side, and a smaller run
@@ -159,8 +237,25 @@ class TestFitJobs:
         assert n_jobs == 1
         assert 'may run out of memory' in note
 
-    def test_one_worker_asked_for_is_left_alone(self):
-        assert self.fit(1, 16) == (1, None)
+    def test_one_worker_asked_for_gets_the_warning_too(self):
+        """-t 1 used to skip the estimate altogether: no word of warning
+        on the machines least likely to have the memory."""
+        assert self.fit(1, 128) == (1, None)
+        n_jobs, note = self.fit(1, 32)
+        assert n_jobs == 1
+        assert note.startswith('Taxonomy classification: 1 worker, estimated to need 56 GB')
+        assert '32 GB is available' in note and 'may run out of memory' in note and 'instead of' not in note
+
+    def test_when_nothing_fits_the_number_that_needs_least_is_used(self, monkeypatch):
+        """With some 16 to 21 thousand sequences one process, holding them
+        all at once, is estimated above two that share them: falling back
+        to one worker would pick the hungrier of the two."""
+        monkeypatch.setattr(classifier_memory, 'count_sequences', lambda qza: 20_000)
+        assert classifier_memory.estimate(1, UNITE, 20_000) > classifier_memory.estimate(2, UNITE, 20_000)
+        n_jobs, note = self.fit(8, 105)
+        assert n_jobs == 2
+        assert '2 workers instead of the 8' in note and 'may run out of memory' in note
+        assert self.fit(8, 125)[0] == 2  # and when two fit and one does not, two it is
 
     def test_nothing_to_estimate_from_changes_nothing(self, tmp_path):
         not_a_classifier = tmp_path / 'clf.qza'

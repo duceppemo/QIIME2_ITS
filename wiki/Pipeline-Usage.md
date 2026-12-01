@@ -132,21 +132,32 @@ memory the `-t` workers would need, compare it with what is available when the s
 use fewer workers if they would not fit -- only for this step. The run says so when it does:
 
 ```
-Taxonomy classification: 12 workers instead of the 40 that -t allows. With this classifier 40
-workers are estimated to need 293 GB of memory, and 128 GB is available; 12 need about 127 GB.
---classifier-jobs sets the number yourself.
+Taxonomy classification: 10 workers instead of the 40 that -t allows. With this classifier 40
+workers are estimated to need 293 GB of memory, and 128 GB is available; 10 workers are estimated
+at 115 GB. --classifier-jobs sets the number yourself.
 ```
 
-- The estimate is fitted to the measurements above and errs on the high side (10 to 40% over them).
-  If you know your machine can take more, `--classifier-jobs N` uses exactly `N` workers and skips
-  the estimate.
+- The estimate is fitted to the measurements above and errs on the high side (10 to 40% over them),
+  and a tenth of the available memory is left out of the plan. If you know your machine can take
+  more, `--classifier-jobs N` uses exactly `N` workers and skips the estimate.
 - "Available" is what Linux reports as available (free memory plus the file cache it can give
-  back), or what is left under the memory limit of the container or batch job the run is in,
-  whichever is less. Elsewhere than Linux nothing is estimated and `-t` workers are used.
-- One worker is the floor. If even that is estimated not to fit, the step still runs, and the note
-  says it may run out of memory: a full UNITE classifier needs about 50 GB however it is run.
-  What a classifier takes grows with the number of taxa it was trained on, so on a smaller machine
-  the way out is a classifier [built](Building-a-Classifier) from fewer of them.
+  back), or what is left under the memory limit of the container or batch job the run is in
+  (cgroup v1 or v2, `memory.high` included), whichever is less. Elsewhere than Linux nothing is
+  estimated and `-t` workers are used.
+- QIIME2 unpacks the classifier into the temporary folder to read it (11.9 GB here). Where that
+  folder is kept in memory -- `/tmp` is a tmpfs on Fedora, Debian 13 and many cluster nodes -- the
+  estimate counts it; pointing `TMPDIR` at a disk saves that much memory.
+- If no number of workers is estimated to fit, the step still runs, with the number that needs
+  least (usually one), and the note says it may run out of memory: a full UNITE classifier needs
+  about 50 GB however it is run. What a classifier takes grows with the number of taxa it was
+  trained on, so on a smaller machine the way out is a classifier
+  [built](Building-a-Classifier) from fewer of them.
+- The estimate assumes a naive-Bayes classifier with q2-feature-classifier's default settings --
+  what the `qiime2-its-train-*` commands build. For another kind of classifier it can be far off;
+  set `--classifier-jobs` yourself.
+- The number of workers a run used is in `logs/taxonomy.log`: the note above, when there was one,
+  and `--p-n-jobs` on the command line under it. `run_metadata.json` and the report record what
+  was asked for (`threads`, `classifier-jobs`), not what the estimate made of it.
 
 ## Logs
 
