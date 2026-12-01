@@ -10,6 +10,23 @@ The naming scheme splits on every underscore and needs exactly 5 fields — use 
 [Installation](Installation)'s setup command installs it alongside ITSxpress; if you skipped that
 or set up your environment another way: `conda install -c bioconda -c conda-forge bbmap`.
 
+**"itsxpress not found on PATH."**
+`--extract-its1`/`--extract-its2` need ITSxpress, which the QIIME2 environment file does not
+install: `conda install -c bioconda -c conda-forge itsxpress` inside your QIIME2 environment (see
+[Installation](Installation)). The pipeline runs it as the standalone `itsxpress` command;
+`itsxpress --version` should answer.
+
+**ITS extraction takes hours.**
+It is the slowest step of most runs, and how long it takes depends on `-p` far more than on `-t`:
+53 samples took 2 h 33 min one at a time on 40 threads, 34 min ten at a time on 4 threads each.
+Pass `-p` (a quarter of `-t` is a good start) -- see
+[Threads and parallel samples](Pipeline-Usage#threads-and-parallel-samples--t-and--p). Versions up
+to 0.4.1 extracted one sample at a time whatever `-p` was.
+
+**A sample ends up with very few reads.**
+The report's [Reads after each step](Advanced-Stats-and-Report#reads-after-each-step) page shows
+at which step each sample lost them.
+
 **"The following sample(s) have an empty (zero-read) fastq file."**
 A sample with zero reads is rejected upfront with a clear message rather than failing several
 steps into ITSxpress with a cryptic external-tool error. Remove it from the input folder and the
@@ -63,7 +80,7 @@ depth the classifier actually resolved for your dataset. If you still see this c
 each worker then makes working copies of its own: with a full UNITE classifier, about 50 GB for one
 worker and roughly 5 GB for each one more (191 to 230 GB with 40). Up to 0.4.1 the step used as many
 workers as `-t`: pass a lower `-t` if it gets killed. Later versions use fewer workers by themselves
-when `-t` of them would not fit in the available memory, and `--classifier-jobs` sets the number --
+when `-t` of them would not fit in the available memory, and `--jobs-taxonomy` sets the number --
 see [Memory: taxonomy classification](Pipeline-Usage#memory-taxonomy-classification). When even one
 worker does not fit, the classifier is too large for the machine.
 

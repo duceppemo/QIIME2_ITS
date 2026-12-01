@@ -7,7 +7,7 @@ Don't forget to activate your QIIME2 environment first. See
 usage: qiime2-its [-h] [-q rachis-qiime2-2026.7] -i /input_folder/ -o
                   /output_folder/ -m qiime2_metadata.tsv -c
                   unite_classifier_qiime2.qza [-t 4] [-p 1]
-                  [--classifier-jobs N] [-rc] [--min-len MIN_LEN]
+                  [--jobs-taxonomy N] [-rc] [--min-len MIN_LEN]
                   [--max-len MAX_LEN] [--seed 42] [--restart] (-se | -pe)
                   [--extract-its1 | --extract-its2] [--taxa Fungi]
                   [--max-ee 2.0] [--max-ee-r 2.0] [--trunc-q 2]
@@ -30,13 +30,13 @@ usage: qiime2-its [-h] [-q rachis-qiime2-2026.7] -i /input_folder/ -o
 | `-m`, `--metadata` | Validated QIIME2 metadata file. Mandatory. |
 | `-c`, `--classifier` | Classifier `.qza` — see [Building a classifier](Building-a-Classifier). Mandatory. |
 | `-t`, `--threads` | Number of CPUs. Default 4. |
-| `-p`, `--parallel-processes` | Samples to process in parallel (e.g. 16 threads / 4 processes = 4 threads/sample). Default 1. |
-| `--classifier-jobs` | Worker processes for taxonomy classification. Default: as many as `-t`, or fewer if that many would not fit in memory — see [Memory: taxonomy classification](#memory-taxonomy-classification). |
+| `-p`, `--parallel-processes` | Samples to process in parallel (e.g. 16 threads / 4 processes = 4 threads/sample). Default 1. ITS extraction gains most from it — see [Threads and parallel samples](#threads-and-parallel-samples--t-and--p). |
+| `--jobs-taxonomy` | Worker processes for taxonomy classification. Default: as many as `-t`, or fewer if that many would not fit in memory — see [Memory: taxonomy classification](#memory-taxonomy-classification). |
 | `-rc`, `--reverse_complement` | Reads are in reverse complement (e.g. sequenced 5.8S to 18S). |
 | `--min-len` / `--max-len` | Read-length filtering (needs `bbduk.sh` — see [Installation](Installation)). Default 0 (off). |
 | `-se` / `-pe` | Single-end or paired-end. Exactly one required. |
 | `--extract-its1` / `--extract-its2` | Extract ITS1 or ITS2 with ITSxpress. At most one. Both optional — omit both to run the pipeline on a non-ITS marker (16S/18S/etc.) with a matching classifier, see [Building a classifier](Building-a-Classifier#other-databases-not-for-its). |
-| `--taxa` | Taxon for ITSxpress. Default `Fungi`. Full list: `qiime itsxpress trim-single --help`. |
+| `--taxa` | Taxon for ITSxpress. Default `Fungi`. Full list: `qiime2-its --help`. |
 | `--seed` | Seed for everything random that the report shows — see [Reproducibility](#reproducibility---seed). Default 42. |
 | `--restart` | Redo every step instead of resuming — see [Resuming a run](#resuming-a-run). |
 
@@ -70,25 +70,61 @@ How it decides:
   are unchanged. A redone step is not assumed to reproduce its earlier output: QIIME2 gives every
   artifact it writes a new identity, which whatever is computed from it records as its origin.
 - **A deleted output counts as not done.** Delete `taxonomy.qza` and the taxonomy, and what depends
-  on it, is redone. This includes large intermediates (`raw-demux-seqs.qza`, `exported_reads/`, ...):
-  delete them only once you no longer intend to resume.
+  on it, is redone. This includes large intermediates (`its_reads/`, `size_filtered/`,
+  `demux-seqs.qza`, ...): delete them only once you no longer intend to resume.
 - **Nothing out of date is left in the output folder.** The report is built from what the folder
   holds, and would otherwise present leftovers of other settings as this run's results. So:
   - `--skip-advanced-stats` and `--skip-report` skip the *computation*. Results of an earlier run
     that are still valid are kept (and the report shows them); those the new command made stale
     are deleted, since nothing will recompute them.
-  - Intermediates of a step the new command no longer has at all are deleted: `its-demux-seqs.qza`
-    and `exported_reads/` when ITS extraction is dropped, `size_filtered/`, `rc_reads/`.
+  - Intermediates of a step the new command no longer has at all are deleted: `its_reads/` when
+    ITS extraction is dropped, `size_filtered/`, `rc_reads/`.
 - **The report is rebuilt on every run**, including after upgrading `qiime2-its`. Upgrading by itself
   redoes no other step, unless a release changed how one is run (its notes then say so).
 
 Each step prints either `...` when it runs (with the reason, if it is being redone) or
 `already done, kept.` The record is `<output>/pipeline_state.json`; `--restart` ignores it and redoes
 everything, and so does deleting it. An output folder written by `qiime2-its` 0.3.3 or older has no
-such record: the first run into it redoes every step.
+such record: the first run into it redoes every step. One written by 0.4.1 or older with ITS
+extraction or size filtering is redone from that step on: those steps are run differently since
+(next section), and their old intermediates (`raw-demux-seqs.qza`, `its-demux-seqs.qza`,
+`exported_reads/`) are removed.
 
 A resumed run's `run_metadata.json` and report say so: see
 [QA / provenance](Advanced-Stats-and-Report#qa--provenance).
+
+## Threads and parallel samples: `-t` and `-p`
+
+`-t` is the number of CPUs the run may use, `-p` how many samples are worked on at the same time
+in the steps that take the samples one by one: ITS extraction, the clean-up after it, read-length
+filtering and `-rc`. Each of those samples gets `-t`/`-p` threads. The other steps (DADA2,
+phylogeny, taxonomy, ...) use `-t` whatever `-p` is -- except that taxonomy classification uses
+fewer workers when `-t` of them would not fit in memory (see
+[Memory: taxonomy classification](#memory-taxonomy-classification)).
+
+For ITS extraction the choice matters a great deal. ITSxpress searches every sample for the
+flanks of the ITS region with HMMER, which makes little of many threads on one sample. Measured
+on a 157,000-pair sample, and on the 53 samples (3.3 GB) of the [worked example](Worked-Example)
+with 40 CPUs:
+
+| One sample, threads | 1 | 4 | 40 |
+|---|---|---|---|
+| Time | 14 min 20 s | 4 min 53 s | 2 min 44 s |
+
+| 53 samples on 40 CPUs | ITS extraction | Whole run |
+|---|---|---|
+| One sample at a time, 40 threads each (what 0.4.1 and older did, whatever `-p`) | 2 h 33 min | 3 h 24 min |
+| `-p 10`: ten at a time, 4 threads each | 34 min | 1 h 22 min |
+
+So give `-p` a value: a quarter of `-t` is a good start, more if memory allows -- the 157,000-pair
+sample took a little over 1 GB while being extracted. The largest samples are started first, and
+the trimmed reads are the same whatever `-t` and `-p` are (compared byte for byte on those 53
+samples), so neither changes a result or makes a resumed run redo anything.
+
+Up to 0.4.1 ITSxpress was run as a QIIME2 plugin, on all samples in one call; it is now run as the
+standalone `itsxpress` command on each sample's fastq files, and the reads are imported into
+QIIME2 once, after it (which also spares an import and an export, eight minutes of the run above). The trimmed (and size-filtered) reads are in `<output>/its_reads/`
+(`size_filtered/`); `raw-demux-seqs.qza` and `its-demux-seqs.qza` are no longer written.
 
 ## Reproducibility: `--seed`
 
@@ -99,6 +135,15 @@ on the same data gives the same diversity values, test results and classifier ac
 checked by redoing those steps and comparing the report's tables byte for byte. Run again with
 another seed to see how much a result depends on the draw; a conclusion that changes with the seed
 was not a conclusion.
+
+One thing no seed covers: the phylogenetic tree. FastTree, run on several threads, does not build
+the same tree twice from the same alignment, so two complete runs of the same command agree on
+everything computed without the tree -- the feature table, the taxonomy, observed features,
+Shannon, evenness, Bray-Curtis and their tests, the sample classifiers -- and differ slightly in
+what is computed with it: Faith's PD, UniFrac and their tests. On the worked example, run twice,
+those test statistics differed in the first or second decimal (unweighted UniFrac PERMANOVA
+pseudo-F 2.42 and 2.43 for one column, 2.91 and 2.80 for another) and no result changed sides. A
+*resumed* run keeps its tree, and with it every one of those values.
 The seed is recorded with the other parameters in `run_metadata.json` and in the report.
 
 This needs a QIIME2 whose `core-metrics-phylogenetic` has `--p-random-seed` and whose
@@ -134,12 +179,12 @@ use fewer workers if they would not fit -- only for this step. The run says so w
 ```
 Taxonomy classification: 9 workers instead of the 40 that -t allows. With this classifier 40
 workers are estimated to need 293 GB of memory; 128 GB is available, of which 115 GB is counted
-on, and 9 workers are estimated at 110 GB. --classifier-jobs sets the number yourself.
+on, and 9 workers are estimated at 110 GB. --jobs-taxonomy sets the number yourself.
 ```
 
 - The estimate is fitted to the measurements above and errs on the high side (10 to 40% over them),
   and only nine tenths of the available memory are counted on. If you know your machine can take
-  more, `--classifier-jobs N` uses exactly `N` workers and skips the estimate.
+  more, `--jobs-taxonomy N` uses exactly `N` workers and skips the estimate.
 - "Available" is what Linux reports as available (free memory plus the file cache it can give
   back), or what is left under the memory limit of the container or batch job the run is in
   (cgroup v1 or v2, `memory.high` included), whichever is less. Elsewhere than Linux nothing is
@@ -154,10 +199,10 @@ on, and 9 workers are estimated at 110 GB. --classifier-jobs sets the number you
   [built](Building-a-Classifier) from fewer of them.
 - The estimate assumes a naive-Bayes classifier with q2-feature-classifier's default settings --
   what the `qiime2-its-train-*` commands build. For another kind of classifier it can be far off;
-  set `--classifier-jobs` yourself.
+  set `--jobs-taxonomy` yourself.
 - The number of workers a run used is in `logs/taxonomy.log`: the note above, when there was one,
   and `--p-n-jobs` on the command line under it. `run_metadata.json` and the report record what
-  was asked for (`threads`, `classifier-jobs`), not what the estimate made of it.
+  was asked for (`threads`, `jobs-taxonomy`), not what the estimate made of it.
 
 ## Logs
 

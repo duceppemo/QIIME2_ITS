@@ -310,6 +310,23 @@ _INTRO_DADA2 = (
     'denoising, merging (paired-end only), and chimera removal -- a sample retaining very few reads '
     'at any step may need different DADA2 parameters, or exclusion from downstream analysis.'
 )
+_INTRO_READ_COUNTS = (
+    'How many reads (read pairs, for paired-end data) each sample still has after every step, from the '
+    'fastq files given to the pipeline to the reads behind its feature table. A sample that loses most of '
+    'its reads at one step points at that step: reads in which ITSxpress finds no ITS region (off-target '
+    'amplification, or the wrong --taxa or region), a length filter set too tight, reads too noisy for '
+    'DADA2\'s quality filter, pairs too short to merge.'
+)
+_READ_STAGE_LABELS = {
+    'input': 'raw reads',
+    'its_extracted': 'ITS extracted',
+    'size_filtered': 'size filtered',
+}
+# DADA2's own counts, in the order it takes the reads through ("merged" only
+# for paired-end data). Its "input" is the last count before it.
+_DADA2_COUNT_COLUMNS = ('filtered', 'denoised', 'merged', 'non-chimeric')
+_DADA2_COUNT_LABELS = {'filtered': 'quality filtered'}
+
 _INTRO_STEPS = (
     'This run resumed an earlier run into the same output folder. Steps marked "kept from earlier run" '
     'were not run again: their inputs, their settings and the installed QIIME2 plugins were all unchanged, '
@@ -390,6 +407,7 @@ def _run_info_rows(run_metadata):
         ('Conda environment', env.get('conda_env', '')),
         ('qiime2-its version', pipeline.get('qiime2_its_version', '')),
         ('QIIME2 framework version', env.get('qiime2_framework_version', '')),
+        ('ITSxpress version', env.get('itsxpress_version') or 'not installed'),
         ('BBMap (bbduk.sh) version', env.get('bbmap_version') or 'not installed'),
         ('Python version', env.get('python_version', '')),
         ('Input folder', inputs.get('input_folder', '')),
@@ -448,6 +466,47 @@ def _dada2_summary_table(output_folder):
     for sample_id, row in df.iterrows():
         rows.append([sample_id] + [f'{v:.1f}' if pd.notna(v) else '' for v in row])
     return df, header, rows
+
+
+def _read_counts_table(output_folder, dada2_stats=None):
+    """(header, rows) of every sample's reads after each step: the stages
+    counted before the import (report_tables.read_read_counts()), then
+    DADA2's (`dada2_stats`, parse_dada2_stats()'s DataFrame, or None), the
+    share of the raw reads left at the end, and a row of totals. None
+    without the counts: an output folder written by an older qiime2-its."""
+    stages, counts = report_tables.read_read_counts(output_folder)
+    if not counts or not stages:  # no table, or one whose columns are not the stages known here
+        return None
+    dada2_columns = [column for column in _DADA2_COUNT_COLUMNS
+                     if dada2_stats is not None and column in dada2_stats.columns]
+    header = (['sample'] + [_READ_STAGE_LABELS[stage] for stage in stages]
+              + [_DADA2_COUNT_LABELS.get(column, column) for column in dada2_columns])
+    first, last = stages[0], (dada2_columns[-1] if dada2_columns else stages[-1])
+    if last != first:
+        header.append('% of raw reads kept')
+
+    def values(sample_id):
+        row = dict(counts[sample_id])
+        if dada2_columns and sample_id in dada2_stats.index:
+            row.update({column: int(value) for column, value in dada2_stats.loc[sample_id, dada2_columns].items()
+                        if pd.notna(value)})
+        return row
+
+    def cells(label, row):
+        line = [label] + [f'{row[column]:,}' if column in row else '' for column in [*stages, *dada2_columns]]
+        if last != first:
+            line.append(f'{100 * row[last] / row[first]:.1f}' if row.get(first) and last in row else '')
+        return line
+
+    per_sample = {sample_id: values(sample_id) for sample_id in sorted(counts)}
+    rows = [cells(sample_id, row) for sample_id, row in per_sample.items()]
+    if len(per_sample) > 1:
+        # A column's total only where every sample has a value in it: a
+        # sum over the others would not be comparable with its neighbours.
+        totals = {column: sum(row[column] for row in per_sample.values())
+                  for column in [*stages, *dada2_columns] if all(column in row for row in per_sample.values())}
+        rows.append(cells('All samples', totals))
+    return header, rows
 
 
 def _alpha_boxplot_figure(alpha_results, report_column, group_color=None):
@@ -869,7 +928,11 @@ def build_report(output_folder, metadata_file, report_column=None):
         if plugin_rows:
             pdf.add_table_page('Installed QIIME2 plugins', ['plugin', 'version'], plugin_rows)
 
-    # 2. DADA2 retention table
+    # 2. Reads after each step, then DADA2's own retention table
+    read_counts = _read_counts_table(output_folder, dada2[0] if dada2 is not None else None)
+    if read_counts is not None:
+        header, rows = read_counts
+        pdf.add_table_page('Reads after each step', header, rows, intro=_INTRO_READ_COUNTS)
     if dada2 is not None:
         _df, header, rows = dada2
         pdf.add_table_page('DADA2 read retention', header, rows, intro=_INTRO_DADA2)

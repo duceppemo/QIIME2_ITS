@@ -25,7 +25,7 @@ q2-feature-classifier's default feature extraction (see _FEATURES), which
 is what the qiime2-its-train-* commands and the pre-trained classifiers
 are. For another kind it can be far off, in either direction.
 
-Whoever knows better than the estimate says so with --classifier-jobs.
+Whoever knows better than the estimate says so with --jobs-taxonomy.
 """
 import math
 import tempfile
@@ -204,7 +204,7 @@ def fit_jobs(requested, classifier_qza, sequences_qza, available=None, temp_in_m
     if not fitting:
         note += (' That is more than can be counted on: the step may run out of memory. A classifier built '
                  'from fewer taxa needs less.')
-    return n_jobs, note + ' --classifier-jobs sets the number yourself.'
+    return n_jobs, note + ' --jobs-taxonomy sets the number yourself.'
 
 
 def _text(path):

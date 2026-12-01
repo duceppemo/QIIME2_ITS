@@ -73,7 +73,7 @@ fi
 QIIME2_ENV="${CONDA_DEFAULT_ENV:-qiime2}"
 echo "QIIME2 env : $QIIME2_ENV"
 echo "qiime      : $(qiime --version | head -1)"
-echo "itsxpress  : $(qiime itsxpress --version 2>&1 | head -1)"
+echo "itsxpress  : $(itsxpress --version 2>&1 | head -1)"
 echo "output dir : $OUT"
 echo
 
@@ -230,7 +230,7 @@ check "multi_sample_advanced_stats: alpha group-significance results written" \
 # artifacts, never read out of the visualizations above): each must hold at
 # least one row under its header.
 for table in alpha_diversity alpha_group_significance beta_group_significance \
-             rarefaction_observed_features sample_classifier_accuracy; do
+             rarefaction_observed_features sample_classifier_accuracy read_counts; do
     check "multi_sample_advanced_stats: report_tables/$table.tsv has results" \
         has_rows "$OUT/multi_sample_advanced_stats/report_tables/$table.tsv"
 done
@@ -239,6 +239,11 @@ done
 check "multi_sample_advanced_stats: a step's log holds its command and its output" \
     log_has_command_and_output "$OUT/multi_sample_advanced_stats/logs/dada2.log" \
         '$ qiime dada2 denoise-paired' 'Saved FeatureTable'
+# ITSxpress is run as a standalone command, a sample per process: what each
+# one printed must have reached the step's log, under its own command.
+check "multi_sample_advanced_stats: the ITS extraction log holds each sample's command and report" \
+    log_has_command_and_output "$OUT/multi_sample_advanced_stats/logs/extract_its.log" \
+        '$ itsxpress --fastq' 'Starting ITSxpress'
 
 # Resuming, into the output folder of the scenario above: the same command
 # again must run no step, and a changed --max-rarefaction-depth the

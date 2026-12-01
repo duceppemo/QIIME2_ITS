@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from qiime2_its import metadata_utils, report_data, stats
+from qiime2_its import fastq_utils, metadata_utils, report_data, stats
 
 FOLDER = 'report_tables'
 # Named as core-metrics-phylogenetic names its <metric>_vector.qza /
@@ -31,6 +31,11 @@ ALPHA_GROUP_SIGNIFICANCE = 'alpha_group_significance.tsv'
 BETA_GROUP_SIGNIFICANCE = 'beta_group_significance.tsv'
 RAREFACTION = 'rarefaction_observed_features.tsv'
 CLASSIFIER_ACCURACY = 'sample_classifier_accuracy.tsv'
+READ_COUNTS = 'read_counts.tsv'
+
+# The stages READ_COUNTS can have a column for, in pipeline order. What
+# DADA2 then makes of the reads is in its own table (dada2_stats/).
+READ_STAGES = ('input', 'its_extracted', 'size_filtered')
 
 
 def _write(path, header, rows):
@@ -188,6 +193,31 @@ def read_beta_group_significance(output_folder):
              'test_statistic_name': row['test_statistic_name'],
              'test_statistic': _number(row['test_statistic']), 'p_value': _number(row['p_value'])}
             for row in _read(Path(output_folder) / FOLDER / BETA_GROUP_SIGNIFICANCE)]
+
+
+# --- reads per step ---
+
+def write_read_counts(output_folder, stages, workers=1):
+    """READ_COUNTS: how many reads (read pairs, for paired-end data) every
+    sample has in the fastq files of each stage before the import into
+    QIIME2. `stages` is [(name, {sample: [R1, (R2)]}), ...] in pipeline
+    order, names from READ_STAGES; a sample a stage has no file for gets an
+    empty cell."""
+    counts = [(name, fastq_utils.count_reads_parallel(sample_dict, workers)) for name, sample_dict in stages]
+    samples = sorted({sample for _name, by_sample in counts for sample in by_sample})
+    rows = [[sample] + [by_sample.get(sample, '') for _name, by_sample in counts] for sample in samples]
+    _write(Path(output_folder) / FOLDER / READ_COUNTS, ['sample-id'] + [name for name, _ in counts], rows)
+
+
+def read_read_counts(output_folder):
+    """(stages, {sample_id: {stage: reads}}): the stages the run had, in
+    pipeline order, and every sample's reads after each (absent where the
+    stage left no file for the sample). ([], {}) for an output folder
+    without the table: one written by a qiime2-its that didn't count."""
+    rows = _read(Path(output_folder) / FOLDER / READ_COUNTS)
+    stages = [stage for stage in READ_STAGES if rows and stage in rows[0]]
+    return stages, {row['sample-id']: {stage: int(row[stage]) for stage in stages if row[stage] != ''}
+                    for row in rows}
 
 
 # --- rarefaction ---

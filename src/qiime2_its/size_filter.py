@@ -40,8 +40,16 @@ def _run_bbduk(cmd):
     result.check_returncode()
 
 
+def _output_path(fastq_in, out_folder):
+    """Same name, always gzipped: the reads used to reach BBDuk through a
+    `qiime tools export`, which writes .fastq.gz whatever was imported, and
+    .fastq.gz is all `qiime tools import` takes afterwards."""
+    name = Path(fastq_in).name
+    return Path(out_folder) / (name if name.endswith('.gz') else name + '.gz')
+
+
 def size_select_se(fastq_in, out_folder, min_len, max_len, threads):
-    out_path = Path(out_folder) / Path(fastq_in).name
+    out_path = _output_path(fastq_in, out_folder)
     cmd = ['bbduk.sh', 'overwrite=t',
            f'in={fastq_in}', f'out={out_path}']
     if min_len > 0:
@@ -53,8 +61,8 @@ def size_select_se(fastq_in, out_folder, min_len, max_len, threads):
 
 
 def size_select_pe(fastq_r1, fastq_r2, out_folder, min_len, max_len, threads):
-    out_r1 = Path(out_folder) / Path(fastq_r1).name
-    out_r2 = Path(out_folder) / Path(fastq_r2).name
+    out_r1 = _output_path(fastq_r1, out_folder)
+    out_r2 = _output_path(fastq_r2, out_folder)
     cmd = ['bbduk.sh', 'overwrite=t',
            f'in={fastq_r1}', f'in2={fastq_r2}',
            f'out={out_r1}', f'out2={out_r2}']

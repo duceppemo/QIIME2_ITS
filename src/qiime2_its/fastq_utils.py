@@ -17,7 +17,7 @@ FASTQ_EXTENSIONS = ('.fastq', '.fastq.gz', '.fq', '.fq.gz')
 # outputs -- and reading+parsing the same file takes 0.5s, so at level 9
 # remove_empties_se()/rc_fastq() spent ~98% of their time in zlib. Every
 # file written here is either a pipeline intermediate `qiime tools import`
-# reads exactly once (exported_reads/, rc_reads/) or the standalone fastq-rc
+# reads exactly once (its_reads/, rc_reads/) or the standalone fastq-rc
 # tool's output, so a ~10% smaller file isn't worth ~18x the write time. 4 is
 # also bcl2fastq's own default for the fastq files it writes.
 GZIP_COMPRESS_LEVEL = 4
@@ -62,20 +62,6 @@ def parse_fastq_list(fastq_list):
         elif 'R2' in direction:
             sample_dict[sample].insert(1, fq)
     return dict(sample_dict)
-
-
-def strip_non_fastq_files(directory, keep):
-    """Delete every file in `directory` that isn't in `keep`.
-
-    `qiime tools export` of a demultiplexed-reads artifact writes a MANIFEST
-    and metadata.yml alongside the fastq files; CasavaOneEightSingleLanePerSampleDirFmt
-    rejects re-importing a directory containing anything but Casava-named fastq
-    files, so these must be stripped before re-importing exported/post-processed reads.
-    """
-    keep = {Path(p) for p in keep}
-    for entry in Path(directory).iterdir():
-        if entry.is_file() and entry not in keep:
-            entry.unlink()
 
 
 def validate_casava_filenames(fastq_list):
@@ -127,6 +113,28 @@ def is_empty_fastq(path):
     """
     with _open_fastq(path, 'rt') as f:
         return f.readline() == ''
+
+
+def count_reads(path):
+    """Number of records in a fastq file (plain or gzipped): its lines over
+    four, counted without decoding or parsing them -- a 150,000-read file
+    takes a fraction of a second, most of it gunzipping."""
+    opener = gzip.open if str(path).endswith('.gz') else open
+    newlines = 0
+    last = b'\n'
+    with opener(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            newlines += chunk.count(b'\n')
+            last = chunk[-1:]
+    return (newlines + (last != b'\n')) // 4
+
+
+def count_reads_parallel(sample_dict, parallel=1):
+    """{sample: reads} for {sample: [R1, (R2)]}: the reads of R1, which for
+    paired-end data is the number of pairs."""
+    samples = sorted(sample_dict)
+    with futures.ThreadPoolExecutor(max_workers=max(1, int(parallel))) as executor:  # gunzipping releases the GIL
+        return dict(zip(samples, executor.map(lambda sample: count_reads(sample_dict[sample][0]), samples)))
 
 
 def iter_fastq_records(file_handle):

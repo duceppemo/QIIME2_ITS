@@ -251,6 +251,38 @@ class TestClassifierTable:
         assert report_tables.read_classifier_accuracy(out) == []
 
 
+class TestReadCounts:
+    def _samples(self, folder, write_fastq, counts):
+        folder.mkdir(parents=True, exist_ok=True)
+        samples = {}
+        for sample, n in counts.items():
+            path = folder / f'{sample}_bc_L001_R1_001.fastq.gz'
+            write_fastq(path, [(f'@r{i}', 'ACGT', 'IIII') for i in range(n)], gz=True)
+            samples[sample] = [path]
+        return samples
+
+    def test_one_column_per_stage_one_row_per_sample(self, tmp_path, write_fastq):
+        out = tmp_path / 'out'
+        raw = self._samples(tmp_path / 'in', write_fastq, {'b': 7, 'a': 10})
+        trimmed = self._samples(tmp_path / 'its', write_fastq, {'a': 8, 'b': 0})
+        report_tables.write_read_counts(out, [('input', raw), ('its_extracted', trimmed)], workers=2)
+
+        assert (out / 'report_tables' / 'read_counts.tsv').read_text() == (
+            'sample-id\tinput\tits_extracted\na\t10\t8\nb\t7\t0\n')
+        assert report_tables.read_read_counts(out) == (
+            ['input', 'its_extracted'], {'a': {'input': 10, 'its_extracted': 8}, 'b': {'input': 7, 'its_extracted': 0}})
+
+    def test_a_sample_a_stage_left_no_file_for(self, tmp_path, write_fastq):
+        out = tmp_path / 'out'
+        raw = self._samples(tmp_path / 'in', write_fastq, {'a': 3, 'b': 4})
+        filtered = self._samples(tmp_path / 'size', write_fastq, {'a': 2})
+        report_tables.write_read_counts(out, [('input', raw), ('size_filtered', filtered)])
+
+        stages, counts = report_tables.read_read_counts(out)
+        assert stages == ['input', 'size_filtered']
+        assert counts == {'a': {'input': 3, 'size_filtered': 2}, 'b': {'input': 4}}
+
+
 class TestMissingTables:
     def test_every_reader_returns_nothing_for_a_folder_without_tables(self, tmp_path):
         assert report_tables.read_alpha_diversity(tmp_path) == {}
@@ -258,3 +290,4 @@ class TestMissingTables:
         assert report_tables.read_beta_group_significance(tmp_path) == []
         assert report_tables.read_rarefaction(tmp_path) == {}
         assert report_tables.read_classifier_accuracy(tmp_path) == []
+        assert report_tables.read_read_counts(tmp_path) == ([], {})

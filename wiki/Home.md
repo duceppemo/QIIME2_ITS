@@ -5,7 +5,7 @@
 # QIIME2_ITS wiki
 
 QIIME2 pipeline for single-end (IonTorrent) and paired-end (Illumina) ITS metabarcoding data. Uses
-the `qiime itsxpress` plugin to extract the ITS1/ITS2 region and DADA2 for denoising, then runs
+ITSxpress to extract the ITS1/ITS2 region and DADA2 for denoising, then runs
 phylogeny, diversity, taxonomic classification, and (by default) diversity/composition/classifier
 statistics and a PDF summary report.
 

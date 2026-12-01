@@ -102,24 +102,43 @@ class TestValidateCasavaFilenames:
         fastq_utils.validate_casava_filenames(['K.BeL.1.1_S1_L001_R1_001.fastq.gz'])  # no raise
 
 
-class TestStripNonFastqFiles:
-    def test_removes_manifest_and_metadata_keeps_fastq(self, tmp_path):
-        """Regression test: `qiime tools export` writes MANIFEST/metadata.yml
-        alongside the fastq files, which broke re-importing exported reads
-        with CasavaOneEightSingleLanePerSampleDirFmt."""
-        fq = tmp_path / 'sample_bc_L001_R1_001.fastq.gz'
-        fq.write_text('x')
-        manifest = tmp_path / 'MANIFEST'
-        manifest.write_text('sample-id,filename,direction\n')
-        metadata_yml = tmp_path / 'metadata.yml'
-        metadata_yml.write_text('{}')
+class TestCountReads:
+    RECORDS = [('@r1', 'ACGT', 'IIII'), ('@r2', '', ''), ('@r3', 'TT', 'JJ')]
 
-        fastq_utils.strip_non_fastq_files(tmp_path, keep=[fq])
+    @pytest.mark.parametrize('gz', [True, False])
+    def test_counts_records(self, tmp_path, write_fastq, gz):
+        fq = tmp_path / ('s_bc_L001_R1_001.fastq' + ('.gz' if gz else ''))
+        write_fastq(fq, self.RECORDS, gz=gz)
+        assert fastq_utils.count_reads(fq) == 3
 
-        assert fq.exists()
-        assert not manifest.exists()
-        assert not metadata_yml.exists()
+    def test_an_empty_file_has_none(self, tmp_path, write_fastq):
+        fq = tmp_path / 's_bc_L001_R1_001.fastq.gz'
+        write_fastq(fq, [], gz=True)
+        fq_plain = tmp_path / 'empty.fastq'
+        fq_plain.write_text('')
+        assert fastq_utils.count_reads(fq) == 0
+        assert fastq_utils.count_reads(fq_plain) == 0
 
+    def test_a_last_line_without_a_newline_still_counts(self, tmp_path):
+        fq = tmp_path / 's_bc_L001_R1_001.fastq'
+        fq.write_text('@r1\nACGT\n+\nIIII\n@r2\nAC\n+\nII')
+        assert fastq_utils.count_reads(fq) == 2
+
+    def test_more_than_one_chunk(self, tmp_path, write_fastq):
+        fq = tmp_path / 's_bc_L001_R1_001.fastq.gz'
+        write_fastq(fq, [(f'@read{i}', 'ACGT' * 25, 'I' * 100) for i in range(30000)], gz=True)  # 3.4 MB of text
+        assert fastq_utils.count_reads(fq) == 30000
+
+    def test_per_sample_from_the_forward_reads(self, tmp_path, write_fastq):
+        """Pairs, for paired-end data: R2 holds the same number."""
+        samples = {}
+        for sample, n in (('a', 2), ('b', 5)):
+            reads = [tmp_path / f'{sample}_bc_L001_R{mate}_001.fastq.gz' for mate in (1, 2)]
+            write_fastq(reads[0], [(f'@r{i}', 'ACGT', 'IIII') for i in range(n)], gz=True)
+            write_fastq(reads[1], [], gz=True)  # never opened
+            samples[sample] = reads
+        assert fastq_utils.count_reads_parallel(samples, parallel=4) == {'a': 2, 'b': 5}
+        assert fastq_utils.count_reads_parallel({}, parallel=0) == {}
 
 class TestRemoveEmptiesSe:
     def test_drops_empty_records_keeps_good_ones(self, tmp_path, write_fastq):

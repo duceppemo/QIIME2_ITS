@@ -246,7 +246,7 @@ class TestFitJobs:
         assert classifier_memory.estimate(n_jobs, UNITE, SEQUENCES) <= usable
         assert classifier_memory.estimate(n_jobs + 1, UNITE, SEQUENCES) > usable  # no fewer than needed
         assert f'{n_jobs} workers instead of the 40' in note
-        assert '128 GB is available' in note and '--classifier-jobs' in note
+        assert '128 GB is available' in note and '--jobs-taxonomy' in note
         assert 'may run out of memory' not in note
 
     def test_a_tenth_of_the_memory_is_not_planned_into(self):
