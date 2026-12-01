@@ -5,7 +5,7 @@ production-scale run on public data -- 53 soil-fungi samples from NCBI BioProjec
 [PRJNA767765](https://www.ncbi.nlm.nih.gov/bioproject/PRJNA767765) -- and publishes everything:
 the scripts, the metadata, and the resulting report.
 
-**[Open the full PDF report (37 pages)](https://github.com/duceppemo/QIIME2_ITS/blob/master/examples/PRJNA767765/report.pdf)** ·
+**[Open the full PDF report (38 pages)](https://github.com/duceppemo/QIIME2_ITS/blob/master/examples/PRJNA767765/report.pdf)** ·
 [all the files](https://github.com/duceppemo/QIIME2_ITS/tree/master/examples/PRJNA767765)
 
 ## A look inside the report
@@ -57,11 +57,18 @@ qiime2-its \
     -pe --extract-its2 --taxa Fungi -t 40 -p 10
 ```
 
-The published run used `qiime2-its` 0.3.2 on QIIME2 2026.7 and took **3 h 28 min** with 40 threads
-on a 64-core workstation. Expect small numerical differences if you re-run it, not different
-conclusions: 0.3.2 drew its rarefaction, sample classifiers and PERMANOVA permutations unseeded,
-where current versions use [`--seed`](Pipeline-Usage#reproducibility---seed). (The command on the
-report's provenance page also has `-q rachis-qiime2-2026.7`, which 0.3.2 still required.)
+The published run used `qiime2-its` 0.4.0 on QIIME2 2026.7 with 40 threads on a 64-core, 503 GB
+workstation: **3 h 24 min** of step time in all, 2 h 33 min of it ITSxpress. The taxonomy step
+peaked at about 196 GB with those 40 threads -- one copy of the classifier per thread, so lower
+`THREADS` on a smaller machine. Everything random in it is drawn with the default
+[`--seed`](Pipeline-Usage#reproducibility---seed), 42.
+
+It is a [resumed](Pipeline-Usage#resuming-a-run) run, published as such. `systemd-oomd` killed the
+run 3 h 08 min in, at the taxonomy step, and again when it was simply started again (the cause is in
+the [FAQ](Troubleshooting-FAQ)). The same command with
+`NUMPY_MADVISE_HUGEPAGE=0` exported then kept the 12 finished steps and did the remaining 15 in
+18 minutes. So the report's "Run information" page gives those 18 minutes, and its "Pipeline steps"
+page lists what was kept and how long each step took when it ran.
 
 | Script | What it does |
 |---|---|

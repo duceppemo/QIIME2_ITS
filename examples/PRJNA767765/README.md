@@ -3,12 +3,10 @@
 Everything needed to reproduce a real, production-scale `qiime2-its` run on public data -- and the
 report it produced, so you can **see what you get before trying it**:
 
-**[report.pdf](report.pdf)** (37 pages, 3.3 MB) -- the report exactly as the pipeline built it, with
+**[report.pdf](report.pdf)** (38 pages, 3.3 MB) -- the report exactly as the pipeline built it, with
 one disclosed edit: before publishing, the user name, host name and the home-directory part of the
 program path were blanked in `run_metadata.json` and the PDF was rebuilt from the same output
 (`qiime2_its.report.build_report()`), so "Run by" reads "(not recorded)". Nothing else was touched.
-(That was 0.3.2. Current versions build the report from tables that a run of theirs writes, so an
-output folder that old has to be re-run before its report can be rebuilt.)
 
 | | |
 |---|---|
@@ -45,9 +43,18 @@ THREADS=40 PARALLEL=10 bash $EX/04_run_pipeline.sh   # -> ./output/report.pdf
 | [`03_train_classifier.sh`](03_train_classifier.sh) | Fetches UNITE with QIIME2's `rescript` plugin and trains the naive-Bayes classifier (about 1 h 40 min on the same workstation; the fit is single-threaded). |
 | [`04_run_pipeline.sh`](04_run_pipeline.sh) | The analysis itself: one `qiime2-its` command. |
 
-The run behind `report.pdf` used `qiime2-its` 0.3.2 on QIIME2 2026.7, with 40 threads /
-10 parallel samples on a 64-core workstation, and took 3 h 28 min. Its exact command,
-parameters, tool versions and input files are on the report's own provenance pages.
+The run behind `report.pdf` used `qiime2-its` 0.4.0 on QIIME2 2026.7, with 40 threads /
+10 parallel samples on a 64-core, 503 GB workstation: 3 h 24 min of step time in all, 2 h 33 min
+of it ITSxpress. The taxonomy step peaked at about 196 GB with those 40 threads -- one copy of
+the classifier per thread, so lower `THREADS` on a smaller machine. The exact command, parameters,
+tool versions and input files are on the report's own provenance pages.
+
+It is a **resumed** run, published as such. `systemd-oomd` killed the run 3 h 08 min in, at the
+taxonomy step, and again when it was simply started again (the cause is in the
+[FAQ](https://github.com/duceppemo/QIIME2_ITS/wiki/Troubleshooting-FAQ)). The same command with
+`NUMPY_MADVISE_HUGEPAGE=0` exported then kept the 12 finished steps and did the remaining 15 in
+18 minutes. So the report's "Run information" page gives those 18 minutes, and its "Pipeline
+steps" page lists what was kept and how long each step took when it ran.
 
 `metadata.tsv` doubles as a realistic template for your own metadata file: a `#q2:types` row, several
 categorical columns with different numbers of groups, a numeric column.

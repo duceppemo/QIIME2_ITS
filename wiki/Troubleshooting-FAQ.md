@@ -60,8 +60,19 @@ depth the classifier actually resolved for your dataset. If you still see this c
 
 **Taxonomy classification runs out of memory.**
 `qiime feature-classifier classify-sklearn` runs `-t/--threads` worker processes, and each one holds
-its own copy of the classifier -- several GB each for a full UNITE classifier. Lower `-t` if the
-classification step gets killed; it is rarely the slow step anyway.
+its own copy of the classifier -- several GB each for a full UNITE classifier (about 196 GB at the
+peak with `-t 40` in the [worked example](Worked-Example)). Lower `-t` if the classification step
+gets killed; it is rarely the slow step anyway.
+
+**The run, and the terminal it was started from, vanish during taxonomy classification -- with
+plenty of memory free.**
+That is `systemd-oomd` (Ubuntu and Fedora desktops), which kills on memory *pressure* -- time
+programs spend waiting for memory -- rather than on memory running out, and takes everything started
+from the same terminal along; `journalctl -u systemd-oomd` shows it. This step can trigger it on a
+machine that has been up for weeks: numpy asks the kernel for 2 MB "huge pages" for its large
+arrays, and once free memory is too fragmented to supply them every allocation stalls while the
+kernel defragments. `export NUMPY_MADVISE_HUGEPAGE=0` turns that request off; then run the same
+command again -- the steps that had finished are [kept](Pipeline-Usage#resuming-a-run).
 
 **"These metadata columns become the same name once characters ... are replaced".**
 Per-column results are written to files named after the column, with anything outside
