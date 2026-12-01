@@ -21,8 +21,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from qiime2_its import (biom_utils, env_checks, fastq_utils, itsxpress_wrapper, metadata_utils, provenance,
-                         qiime_wrapper, report, report_data, report_tables, resume, size_filter, taxonomy)
+from qiime2_its import (biom_utils, classifier_memory, env_checks, fastq_utils, itsxpress_wrapper, metadata_utils,
+                         provenance, qiime_wrapper, report, report_data, report_tables, resume, size_filter,
+                         taxonomy)
 from qiime2_its._version import __version__
 from qiime2_its.itsxpress_wrapper import TAXA_CODES
 
@@ -53,6 +54,7 @@ class Settings:
     paired: bool  # False: single-end
     cpu: int
     parallel: int
+    classifier_jobs: Optional[int]  # None: as many as cpu, fewer if they would not fit in memory
     reverse_complement: bool
     min_len: int
     max_len: int
@@ -91,6 +93,8 @@ class Settings:
             raise ValueError('You cannot choose both ITS1 and ITS2 for the same analysis.')
         if not 0 <= args.seed <= _MAX_SEED:
             raise ValueError(f'--seed must be between 0 and {_MAX_SEED}, not {args.seed}.')
+        if args.classifier_jobs is not None and args.classifier_jobs < 1:
+            raise ValueError(f'--classifier-jobs must be at least 1, not {args.classifier_jobs}.')
         cpu = env_checks.clamp_cpu(args.threads)
         return cls(
             input_folder=Path(args.input),
@@ -100,6 +104,7 @@ class Settings:
             paired=bool(args.pe),
             cpu=cpu,
             parallel=env_checks.clamp_parallel(args.parallel_processes, cpu),
+            classifier_jobs=args.classifier_jobs,
             reverse_complement=args.reverse_complement,
             min_len=args.min_len,
             max_len=args.max_len,
@@ -276,7 +281,19 @@ class Pipeline:
         taxonomy_qza = out / 'taxonomy.qza'
 
         def classify():
-            qiime_wrapper.classify(cfg.classifier, repseq_qza, taxonomy_qza, n_jobs=cfg.cpu)
+            # The one step whose memory grows with the thread count -- and
+            # the hours of ITSxpress and DADA2 are behind it by now.
+            n_jobs = cfg.classifier_jobs
+            if n_jobs is None:
+                try:
+                    n_jobs, note = classifier_memory.fit_jobs(cfg.cpu, cfg.classifier, repseq_qza)
+                except Exception as error:  # advice, whatever goes wrong with it: never what fails the step
+                    n_jobs, note = cfg.cpu, (f'Taxonomy classification: memory needs could not be estimated '
+                                             f'({type(error).__name__}: {error}); using the {cfg.cpu} workers '
+                                             f'that -t allows.')
+                if note:
+                    print(note)
+            qiime_wrapper.classify(cfg.classifier, repseq_qza, taxonomy_qza, n_jobs=n_jobs)
             qiime_wrapper.metadata_tabulate(taxonomy_qza, out / 'taxonomy.qzv')
         steps.step('taxonomy', 'Assigning taxonomy to representative sequences', classify,
                    needs=['dada2', 'classifier'], outputs=['taxonomy.qza', 'taxonomy.qzv'])
@@ -822,6 +839,11 @@ def build_parser():
                               'parallel processes will run 4 samples in parallel using 4 threads each. '
                               'ITS extraction gains most from it: ITSxpress makes little of many threads '
                               'on one sample, a lot of many samples at once. Default is 1.')
+    parser.add_argument('--classifier-jobs', metavar='N', default=None, type=int,
+                         help='Worker processes for taxonomy classification, the one step whose memory '
+                              'grows with their number. Default: as many as -t, or fewer if that many are '
+                              'estimated not to fit in the available memory with this classifier (the run '
+                              'says so when it lowers the number). Give a number to use exactly that many.')
     parser.add_argument('-rc', '--reverse_complement', action='store_true',
                          help='Use this flag if your reads are in reverse complement, for example if you '
                               'sequenced from 5.8S to 18S. Optional.')
