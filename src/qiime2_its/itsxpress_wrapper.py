@@ -13,6 +13,7 @@ same reads: byte for byte, checked on all 106 files of that run.
 Working on fastq files rather than on an artifact also spares the pipeline
 an import before and an export after.
 """
+import gzip
 import os
 import re
 import shlex
@@ -22,7 +23,7 @@ import sys
 from concurrent import futures
 from pathlib import Path
 
-from qiime2_its import steplog
+from qiime2_its import fastq_utils, steplog
 
 # The taxa ITSxpress has HMM profiles for, as this pipeline's --taxa spells
 # them, with the letter of the profile each one stands for.
@@ -51,6 +52,14 @@ TAXA_CODES = {
 
 # "ITSxpress version: 2.2.0"
 _VERSION_RE = re.compile(r'itsxpress(?:\s+version)?\s*:?\s*v?(\d+(?:\.\d+)+)', re.IGNORECASE)
+
+# What ITSxpress (through 2.2.0, at least) dies of when it has nothing to
+# search: none of a sample's read pairs merges -- a negative control, mostly,
+# its few reads being primer dimers or contamination -- so the file of
+# sequences it hands to hmmsearch is empty, and hmmsearch's refusal of it,
+#   Error: Sequence file /.../itsxpress_x1/rep.fa is empty or misformatted
+# ends ITSxpress. No read with an ITS region is a result, not a failure.
+_NOTHING_TO_SEARCH_RE = re.compile(r'Sequence file \S*rep\.fa is empty or misformatted')
 
 
 def version():
@@ -87,10 +96,28 @@ def output_path(fastq_path, out_folder):
     return Path(out_folder) / (name if name.endswith('.gz') else name + '.gz')
 
 
+def _without_reads(reads):
+    try:
+        return any(fastq_utils.is_empty_fastq(fastq) for fastq in reads)
+    except OSError:  # not there, not a gzip file: for ITSxpress to say
+        return False
+
+
+def _write_without_reads(outputs):
+    for path in outputs:
+        with gzip.open(path, 'wb'):
+            pass
+
+
 def trim(reads, out_folder, region, taxa, threads=1, cluster_id=1.0, temp_folder=None, paired=None):
     """Trim one sample to `region`: `reads` is [R1] (single-end) or [R1, R2]
     (paired-end, written back unmerged, as DADA2 wants them). Returns the
     path(s) written into `out_folder`.
+
+    A sample ITSxpress has nothing to find a region in -- no reads at all,
+    or not one pair that merges -- gets its file(s) all the same, without a
+    read in them: it stays in the run, as the negative control it probably
+    is, rather than end it (see _NOTHING_TO_SEARCH_RE).
 
     `paired` says which of the two it is meant to be, and anything else is
     refused: left to the number of files, a single-end run on a folder that
@@ -108,6 +135,10 @@ def trim(reads, out_folder, region, taxa, threads=1, cluster_id=1.0, temp_folder
                          f'fastq file{"s" if paired else ""} per sample, not {len(reads)}: '
                          f'{", ".join(Path(fastq).name for fastq in reads)}')
     outputs = [output_path(fastq, out_folder) for fastq in reads]
+    if _without_reads(reads):
+        _write_without_reads(outputs)
+        steplog.note(f'{Path(reads[0]).name}: no reads, ITSxpress not run.')
+        return outputs
     cmd = ['itsxpress', '--fastq', str(reads[0])]
     if paired:
         cmd += ['--fastq2', str(reads[1]), '--outfile', str(outputs[0]), '--outfile2', str(outputs[1])]
@@ -127,6 +158,11 @@ def trim(reads, out_folder, region, taxa, threads=1, cluster_id=1.0, temp_folder
     # errors='replace': whatever ITSxpress prints, reading it must not be what fails.
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     report = f'$ {shlex.join(cmd)}\n{result.stdout}'.rstrip()
+    if result.returncode and _NOTHING_TO_SEARCH_RE.search(result.stdout):
+        _write_without_reads(outputs)  # (it stopped before writing any)
+        steplog.note(f'{report}\n{Path(reads[0]).name}: ITSxpress had no sequence to search for the ITS region '
+                     f'in{" (no read pair merged)" if paired else ""}; kept, without reads.')
+        return outputs
     if result.returncode:
         print(report, file=sys.stderr)  # which, during a step, is logged too
     else:

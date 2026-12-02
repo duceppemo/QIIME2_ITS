@@ -565,6 +565,44 @@ class Pipeline:
                    needs=['sample_classifiers'], outputs=[f'{tables}/{report_tables.CLASSIFIER_ACCURACY}'],
                    enabled=enabled)
 
+    def _check_samples_without_reads(self):
+        """A sample without a single read -- a negative control, a library
+        that failed -- is no reason to stop: it is kept, goes through every
+        step with 0 reads and shows as such in the report. (Through 0.5.0 it
+        was refused here, to be taken out of the input folder and the
+        metadata file by hand.) What is refused is what cannot be a sample
+        without reads: one with reads in one of its two files only, and a
+        run in which no sample has any."""
+        cfg = self.settings
+        empty_files = {fq for fq in self.fastq_list if fastq_utils.is_empty_fastq(fq)}
+        if not empty_files:
+            return
+        samples = fastq_utils.parse_fastq_list(self.fastq_list)
+        without_reads = sorted(sample for sample, reads in samples.items() if set(reads) <= empty_files)
+        lopsided = sorted(sample for sample, reads in samples.items()
+                          if set(reads) & empty_files and sample not in without_reads)
+        if lopsided:
+            raise ValueError('The following sample(s) have reads in one of their two fastq files and none in '
+                             'the other: {}. A pair of files holds the same number of reads, in the same '
+                             'order.'.format(', '.join(lopsided)))
+        if len(without_reads) == len(samples):
+            raise ValueError(f'None of the fastq files in {cfg.input_folder} holds a read.')
+
+        # QIIME2 reads a .fastq.gz file without reads if it is a gzip file
+        # (the 20-odd bytes `gzip` or a demultiplexer makes of nothing), and
+        # refuses one of zero bytes ("File is uncompressed"). That only
+        # matters when the import reads the input folder itself: ITSxpress,
+        # BBDuk and -rc each write files of their own.
+        imported_as_is = cfg.region is None and not (cfg.min_len > 0 or cfg.max_len > 0) \
+            and not cfg.reverse_complement
+        zero_bytes = sorted(str(fq) for fq in empty_files if os.path.getsize(fq) == 0)
+        if imported_as_is and zero_bytes:
+            raise ValueError('These fastq files are zero bytes long, which QIIME2 does not import as a gzip '
+                             'file: {}. For a sample without reads, make each an empty gzip file instead: '
+                             'gzip -c /dev/null > FILE'.format(', '.join(zero_bytes)))
+        print('Warning: {} sample{} without a single read: {}. Kept in the run, with 0 reads.'.format(
+            len(without_reads), ' is' if len(without_reads) == 1 else 's are', ', '.join(without_reads)))
+
     def _write_run_metadata(self):
         """Writes run_metadata.json: who ran this, when, with what exact
         command/parameters/inputs, against which QIIME2/plugin versions --
@@ -626,6 +664,13 @@ class Pipeline:
         def samples_in(folder):
             return fastq_utils.parse_fastq_list(fastq_utils.list_fastq(folder))
 
+        def report_without_reads(folder, step):
+            # Said where it happens, in the step's log too: a negative
+            # control is meant to end here, a real sample is not.
+            without_reads = fastq_utils.samples_without_reads(samples_in(folder))
+            if without_reads:
+                print(f'\tNo reads left after {step} (kept in the run, with 0 reads): {", ".join(without_reads)}')
+
         current, import_folder = reads, input_folder
 
         if extract_its:
@@ -644,6 +689,7 @@ class Pipeline:
                 else:
                     fastq_utils.remove_empties_pe_parallel(fastq_utils.parse_fastq_list(trimmed_fastq),
                                                            cfg.parallel)
+                report_without_reads(its_folder, 'ITS extraction')
             # One step, not two: the clean-up rewrites the trimmed files in
             # place, so it can only ever be redone together with the trimming.
             steps.step('extract_its', 'Extracting ITS region with ITSxpress', extract, needs=[current],
@@ -667,6 +713,7 @@ class Pipeline:
                 else:
                     size_filter.size_select_pe_parallel(sample_dict, size_folder,
                                                         cfg.min_len, cfg.max_len, cfg.cpu, cfg.parallel)
+                report_without_reads(size_folder, 'read-length filtering')
             steps.step('size_filter', 'Filtering reads based on size', filter_by_size, needs=[current],
                        outputs=['size_filtered'],
                        params=dict(layout, min_len=cfg.min_len, max_len=cfg.max_len,
@@ -674,9 +721,24 @@ class Pipeline:
             current, import_folder = 'size_filter', size_folder
             stages.append(('size_filtered', lambda: samples_in(size_folder)))
 
+        def import_reads():
+            # (Reads given as they are were checked before the run.)
+            if extract_its or size_filtering:
+                processed = samples_in(import_folder)
+                if processed and len(fastq_utils.samples_without_reads(processed)) == len(processed):
+                    # DADA2's own account of this, 20 minutes on, is that
+                    # "trunc_len (0) may be longer than read lengths".
+                    after = ' and '.join(name for name, done in (('ITS extraction', extract_its),
+                                                                 ('read-length filtering', size_filtering)) if done)
+                    advice = ' and '.join(hint for hint, done in (
+                        ('--taxa and the region against the primers used', extract_its),
+                        ('--min-len/--max-len against the length of the reads', size_filtering)) if done)
+                    raise ValueError(f'No sample has a read left after {after}: nothing to import. Check {advice}.')
+            self._import(import_folder, demux_qza)
+
         steps.step('import', 'Importing processed reads into QIIME2' if (extract_its or size_filtering)
                    else 'Importing data into QIIME2',
-                   lambda: self._import(import_folder, demux_qza),
+                   import_reads,
                    needs=[current], outputs=['demux-seqs.qza'], params=layout)
 
         # Needs the last of the steps above, which only runs after the others:
@@ -727,14 +789,6 @@ class Pipeline:
 
         fastq_utils.validate_casava_filenames(self.fastq_list)
 
-        empty_samples = sorted({Path(fq).name.split('_')[0] for fq in self.fastq_list
-                                 if fastq_utils.is_empty_fastq(fq)})
-        if empty_samples:
-            raise ValueError(
-                'The following sample(s) have an empty (zero-read) fastq file: {}. ITSxpress and '
-                'DADA2 cannot process an empty sample -- remove it from the input folder and from '
-                'the metadata file before running.'.format(', '.join(empty_samples)))
-
         if cfg.paired:
             # parse_fastq_list only inserts a file at index 0 (R1) or 1 (R2),
             # so a sample missing one mate silently produces a 1-element list
@@ -761,6 +815,8 @@ class Pipeline:
                     'The following sample(s) have more than one fastq file: {}. Single-end mode ("-se") '
                     'takes one file per sample; use "-pe" for paired-end reads (an R1 and an R2 file per '
                     'sample).'.format(', '.join(several_files)))
+
+        self._check_samples_without_reads()
 
         # Same reasoning as the file checks above: QIIME2 refuses a feature
         # table holding sample IDs absent from the metadata, but only once

@@ -106,13 +106,18 @@ def _open_fastq(path, mode='rt', gz=None):
 def is_empty_fastq(path):
     """True if `path` contains zero fastq records.
 
-    Only reads the first line, so this is cheap even for large real files --
-    a zero-read sample otherwise fails several steps deep (ITSxpress's HMM
-    search errors out on an empty/misformatted input file) with a cryptic
-    external-tool stack trace instead of a clear, immediate message.
+    Only reads up to the first line with something on it, so this is cheap
+    even for large real files. A zero-byte file counts, whatever its name
+    (gzip reads it as the end of a stream that never started), and so does
+    one of blank lines only.
     """
     with _open_fastq(path, 'rt') as f:
-        return f.readline() == ''
+        return not any(line.strip() for line in f)
+
+
+def samples_without_reads(sample_dict):
+    """The samples of {sample: [R1, (R2)]} whose R1 file holds no read, sorted."""
+    return sorted(sample for sample, reads in sample_dict.items() if is_empty_fastq(reads[0]))
 
 
 def count_reads(path):

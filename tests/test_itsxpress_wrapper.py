@@ -1,10 +1,11 @@
+import gzip
 import subprocess
 import sys
 import types
 
 import pytest
 
-from qiime2_its import itsxpress_wrapper
+from qiime2_its import fastq_utils, itsxpress_wrapper
 
 
 def _completed(returncode=0, stdout=''):
@@ -135,6 +136,77 @@ class TestTrim:
             itsxpress_wrapper.trim(['in/s_bc_L001_R1_001.fastq.gz'], 'out', 'ITS2', 'Fungi')
         assert 'ValueError: BBmerge error' in capsys.readouterr().err
         noted.assert_not_called()
+
+
+class TestTrimASampleWithNothingToSearch:
+    """A negative control, mostly. It ended the run of every sample."""
+
+    # What ITSxpress 2.2.0 printed for 20 read pairs of which none merged.
+    NO_PAIR_MERGED = (
+        '2026-12-01 18:13:09,589: INFO     Sequences are paired-end in two files. They will be merged using Vsearch.\n'
+        'Merging reads 100%\n        20  Pairs\n         0  Merged (0.0%)\n        20  Not merged (100.0%)\n'
+        'Dereplicating file /out/its_reads/itsxpress_tmp/itsxpress_qnb_rdp_/seq.fq 100%\n0 nt in 0 seqs\n'
+        '2026-12-01 18:13:09,605: INFO     Searching for ITS start and stop sites using HMMSearch. This step takes '
+        'a while.\n'
+        '2026-12-01 18:13:09,639: ERROR    Could not perform ITS identification with hmmsearch. The error was:\n'
+        'Error: Sequence file /out/its_reads/itsxpress_tmp/itsxpress_qnb_rdp_/rep.fa is empty or misformatted\n'
+        "subprocess.CalledProcessError: Command '['hmmsearch', '--domtblout', ...]' returned non-zero exit status 1.\n"
+        '2026-12-01 18:13:09,642: ERROR    ITSxpress terminated with errors. See the log file for details.\n')
+
+    @pytest.fixture
+    def pair(self, tmp_path, write_fastq):
+        (tmp_path / 'out').mkdir()
+        return [write_fastq(tmp_path / f'blank_bc_L001_R{mate}_001.fastq.gz', [('@r', 'ACGT', 'IIII')], gz=True)
+                for mate in (1, 2)]
+
+    def _are_gzip_files_without_reads(self, outputs):
+        return all(path.stat().st_size > 0 and fastq_utils.is_empty_fastq(path) and gzip.open(path).read() == b''
+                   for path in outputs)
+
+    def test_no_read_pair_merging_is_a_sample_without_reads_not_a_failure(self, mocker, pair, tmp_path, capsys):
+        mocker.patch('qiime2_its.itsxpress_wrapper.subprocess.run',
+                     return_value=_completed(returncode=1, stdout=self.NO_PAIR_MERGED))
+        noted = mocker.patch('qiime2_its.itsxpress_wrapper.steplog.note')
+
+        outputs = itsxpress_wrapper.trim(pair, tmp_path / 'out', 'ITS2', 'Fungi')
+
+        assert [path.name for path in outputs] == [path.name for path in pair]
+        # QIIME2 imports a gzip file without reads, and refuses one of zero bytes.
+        assert self._are_gzip_files_without_reads(outputs)
+        (report,), _ = noted.call_args
+        assert 'rep.fa is empty or misformatted' in report  # what ITSxpress said is still in the log
+        assert report.endswith('ITSxpress had no sequence to search for the ITS region in '
+                               '(no read pair merged); kept, without reads.')
+        assert capsys.readouterr().err == ''
+
+    def test_any_other_failure_is_still_one(self, mocker, pair, tmp_path):
+        """Not every hmmsearch error: only that of having been given nothing."""
+        mocker.patch('qiime2_its.itsxpress_wrapper.subprocess.run', return_value=_completed(
+            returncode=1, stdout='Error: Sequence file /out/rep.fa is not in FASTA format\n'))
+        with pytest.raises(subprocess.CalledProcessError):
+            itsxpress_wrapper.trim(pair, tmp_path / 'out', 'ITS2', 'Fungi')
+        assert not list((tmp_path / 'out').iterdir())
+
+    def test_that_message_from_a_run_that_succeeded_changes_nothing(self, mocker, pair, tmp_path):
+        mocker.patch('qiime2_its.itsxpress_wrapper.subprocess.run',
+                     return_value=_completed(stdout=self.NO_PAIR_MERGED))
+        itsxpress_wrapper.trim(pair, tmp_path / 'out', 'ITS2', 'Fungi')
+        assert not list((tmp_path / 'out').iterdir())  # ITSxpress wrote its own (here: mocked, none)
+
+    @pytest.mark.parametrize('content', ['gzip', 'zero bytes'])
+    def test_a_sample_without_reads_is_not_given_to_itsxpress(self, mock_run, mocker, tmp_path, content):
+        """It dies of it the same way, a few seconds later."""
+        (tmp_path / 'out').mkdir()
+        pair = [tmp_path / f'blank_bc_L001_R{mate}_001.fastq.gz' for mate in (1, 2)]
+        for path in pair:
+            path.write_bytes(gzip.compress(b'') if content == 'gzip' else b'')
+        noted = mocker.patch('qiime2_its.itsxpress_wrapper.steplog.note')
+
+        outputs = itsxpress_wrapper.trim(pair, tmp_path / 'out', 'ITS2', 'Fungi')
+
+        mock_run.assert_not_called()
+        assert self._are_gzip_files_without_reads(outputs)
+        noted.assert_called_once_with('blank_bc_L001_R1_001.fastq.gz: no reads, ITSxpress not run.')
 
 
 class TestTrimParallel:

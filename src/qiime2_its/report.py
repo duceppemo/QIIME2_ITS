@@ -842,6 +842,29 @@ def _confidence_histogram_figure(confidences):
     return fig
 
 
+def _sample_count_lines(sample_frequencies, final_sample_ids, shown=12):
+    """The summary page's sample count -- and, by name, the samples without
+    a read in the feature table: negative controls for the most part, which
+    is the first thing their reader wants to know of them."""
+    without_reads = sorted(sample for sample, frequency in sample_frequencies.items() if not frequency > 0)
+    if not without_reads:
+        return [f'Samples: {len(final_sample_ids)}']
+    names = ', '.join(without_reads[:shown])
+    if len(without_reads) > shown:
+        names += f' and {len(without_reads) - shown} more'
+    return [f'Samples: {len(sample_frequencies)} ({len(final_sample_ids)} with reads in the feature table)',
+            f'Without reads in the feature table: {names}']
+
+
+def _median_reads_line(non_chimeric):
+    """Of the samples that have reads, when some have none: three blanks
+    among nine samples would otherwise pull the median of the six down."""
+    with_reads = non_chimeric[non_chimeric > 0]
+    if len(with_reads) in (0, len(non_chimeric)):
+        return f'Median non-chimeric reads/sample: {non_chimeric.median():.0f}'
+    return f'Median non-chimeric reads/sample: {with_reads.median():.0f} (of the samples with reads)'
+
+
 def build_report(output_folder, metadata_file, report_column=None):
     """Build `<output_folder>/report.pdf`. Returns its path.
 
@@ -895,7 +918,7 @@ def build_report(output_folder, metadata_file, report_column=None):
     pdf.set_auto_page_break(auto=True, margin=15)
 
     # 1. Title / summary
-    summary_lines = [f'Samples: {len(final_sample_ids)}',
+    summary_lines = [*_sample_count_lines(sample_frequencies, final_sample_ids),
                       f'Default report grouping column: {report_column or "(none eligible)"}',
                       '(alpha/beta diversity figures below also cover any other column with a '
                       'statistically significant result)']
@@ -903,7 +926,7 @@ def build_report(output_folder, metadata_file, report_column=None):
     if dada2 is not None:
         df, _header, _rows = dada2
         if 'non-chimeric' in df.columns:
-            summary_lines.append(f'Median non-chimeric reads/sample: {df["non-chimeric"].median():.0f}')
+            summary_lines.append(_median_reads_line(df['non-chimeric']))
     pdf.add_title_page('QIIME2-ITS run summary', summary_lines, logo=_logo_bytes())
 
     # 1b. Run provenance / QA -- absent for a report built from an output

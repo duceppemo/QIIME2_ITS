@@ -44,8 +44,11 @@ containing subfolders; only `-rc` runs accept them, since they first write flat 
 copies) -- symlinks to fastq files stored elsewhere are fine -- and the output folder must not be the input folder or inside it. Both are checked upfront.
 
 Your samples must already be demultiplexed: one fastq file (or one pair, for paired-end) per
-sample. A sample with a genuinely empty (zero-read) fastq file is also rejected upfront, by name,
-before the pipeline starts — remove it from the input folder and the metadata file first.
+sample. A sample whose fastq files hold no read at all, as a negative control's may, is fine: it
+is kept, with 0 reads (see
+[Samples without reads](Advanced-Stats-and-Report#samples-without-reads-negative-controls); up to
+0.5.0 it was refused, by name, before the run started). It needs its row in the metadata file
+like any other sample.
 
 ## A note on DADA2 and IonTorrent
 

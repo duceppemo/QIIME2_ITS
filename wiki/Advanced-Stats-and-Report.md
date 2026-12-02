@@ -138,6 +138,30 @@ to read how the results were actually produced. Every kept step was produced wit
 the same settings for that step and the same QIIME2 plugins as the last run; that is the condition
 for keeping it.
 
+## Samples without reads: negative controls
+
+A sample does not have to have reads to be in a run. A negative control — an extraction blank, a
+no-template PCR — typically has none, or a few that are primer dimers or stray contamination,
+and so may a library that failed. Such a sample is kept wherever it runs out of reads:
+
+- **no reads in its fastq files**: a warning before the run starts, and ITSxpress is not run on
+  it;
+- **no reads with an ITS region** (for paired-end data: not one pair that merges, which ITSxpress
+  itself stops on): the ITS extraction step names it, "No reads left after ITS extraction";
+- **none left by `--min-len`/`--max-len`**: likewise;
+- **none left by DADA2** (see below).
+
+It is then a row of zeros in [Reads after each step](#reads-after-each-step) and in the DADA2
+read retention table, which is the record that the control was sequenced and came out clean, and
+it is left out of the diversity analyses like any sample below `--sampling-depth`. A control that
+does have reads at the end shows what they are in the genus-level composition chart.
+
+Up to 0.5.0 the first of these was refused before the run started, and the second ended it.
+
+What still stops a run, because it cannot be right: a paired-end sample with reads in one of its
+two files only, and no sample at all with reads — in the input folder, or after ITS extraction
+or read-length filtering (wrong `--taxa` or region, most often).
+
 ## A near-empty sample
 
 A sample that DADA2 reduces to a zero-read row (its input was low enough that nothing survives
