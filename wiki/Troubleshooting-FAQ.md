@@ -28,7 +28,7 @@ The report's [Reads after each step](Advanced-Stats-and-Report#reads-after-each-
 at which step each sample lost them.
 
 **A negative control (or any sample with no reads, or none with an ITS region) stops the run.**
-No longer: such a sample is kept and goes through the run with 0 reads. Up to 0.5.0, a
+From 0.5.1 such a sample is kept and goes through the run with 0 reads. Up to 0.5.0, a
 sample whose fastq files hold no read was refused before the run started ("The following
 sample(s) have an empty (zero-read) fastq file"), and a paired-end sample of which no read pair
 merges — a blank's handful of primer dimers — ended the ITS extraction, and the run, with
