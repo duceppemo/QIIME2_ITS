@@ -1,0 +1,129 @@
+Warning: 1 sample is without a single read: blank-empty. Kept in the run, with 0 reads.
+Fingerprinting input files...
+Extracting ITS region with ITSxpress...
+	siteA-rep2
+	siteA-rep1
+	siteB-rep2
+	siteB-rep1
+	blank-noits
+	siteC-rep1
+	blank-empty
+	siteC-rep2
+	Checking for empty entries...
+blank-empty: input sequences: 0, good: 0, empty: 0
+blank-noits: input sequences: 0, good: 0, empty: 0
+siteA-rep1: input sequences: 57, good: 57, empty: 0
+siteA-rep2: input sequences: 49, good: 49, empty: 0
+siteB-rep1: input sequences: 50, good: 50, empty: 0
+siteB-rep2: input sequences: 40, good: 40, empty: 0
+siteC-rep2: input sequences: 2, good: 2, empty: 0
+siteC-rep1: input sequences: 37, good: 37, empty: 0
+	No reads left after ITS extraction (kept in the run, with 0 reads): blank-empty, blank-noits
+Importing processed reads into QIIME2...
+Imported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/its_reads as CasavaOneEightSingleLanePerSampleDirFmt to /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/demux-seqs.qza
+Counting reads after each step for the report...
+Summarizing imported reads...
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/demux-seqs.qzv
+Denoising data with DADA2...
+Saved FeatureTable[Frequency] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/table.qza
+Saved FeatureData[Sequence] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/rep-seqs.qza
+Saved SampleData[DADA2Stats] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/stats.qza
+Saved DADA2BaseTransitionStats to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/base-transition-stats.qza
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/stats.qzv
+Exporting BIOM table...
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/table.qza as BIOMV210DirFmt to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/biom_table
+Summarizing feature table...
+Saved ImmutableMetadata to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/feature-frequencies.qza
+Saved ImmutableMetadata to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-frequencies.qza
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/table.qzv
+Summarizing representative sequences...
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/rep-seqs.qzv
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/rep-seqs.qza as DNASequencesDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/rep_seqs_export
+Aligning representative sequences and building phylogenetic tree...
+Saved FeatureData[AlignedSequence] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/aligned-rep-seqs.qza
+Saved FeatureData[AlignedSequence] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/masked-aligned-rep-seqs.qza
+Saved Phylogeny[Unrooted] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/unrooted-tree.qza
+Saved Phylogeny[Rooted] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/rooted-tree.qza
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/unrooted-tree.qza as NewickDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls
+Analyzing alpha and beta diversity...
+Saved FeatureTable[Frequency] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/rarefied_table.qza
+Saved SampleData[AlphaDiversity] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/faith_pd_vector.qza
+Saved SampleData[AlphaDiversity] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/observed_features_vector.qza
+Saved SampleData[AlphaDiversity] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/shannon_vector.qza
+Saved SampleData[AlphaDiversity] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/evenness_vector.qza
+Saved DistanceMatrix to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/unweighted_unifrac_distance_matrix.qza
+Saved DistanceMatrix to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/weighted_unifrac_distance_matrix.qza
+Saved DistanceMatrix to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/jaccard_distance_matrix.qza
+Saved DistanceMatrix to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/bray_curtis_distance_matrix.qza
+Saved PCoAResults to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/unweighted_unifrac_pcoa_results.qza
+Saved PCoAResults to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/weighted_unifrac_pcoa_results.qza
+Saved PCoAResults to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/jaccard_pcoa_results.qza
+Saved PCoAResults to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/bray_curtis_pcoa_results.qza
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/unweighted_unifrac_emperor.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/weighted_unifrac_emperor.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/jaccard_emperor.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/bray_curtis_emperor.qzv
+Creating rarefaction plot...
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/alpha-rarefaction.qzv
+Assigning taxonomy to representative sequences...
+Saved FeatureData[Taxonomy] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/taxonomy.qza
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/taxonomy.qzv
+Exporting taxonomy and BIOM table with taxonomy...
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/taxonomy.qza as TSVTaxonomyDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/biom_table
+Creating bar plot of sample composition...
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/taxa-bar-plots.qzv
+Computing rarefaction curves for the report...
+Exporting sample read-frequency table...
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-frequencies.qza as ImmutableMetadataDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample_frequencies
+Exporting DADA2 denoising stats...
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/stats.qza as DADA2StatsDirFmt to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/dada2_stats
+Testing alpha diversity group significance...
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/alpha-group-significance-faith_pd.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/alpha-group-significance-observed_features.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/alpha-group-significance-shannon.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/alpha-group-significance-evenness.qzv
+Exporting alpha diversity values...
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/faith_pd_vector.qza as AlphaDiversityDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/faith_pd_vector_export
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/observed_features_vector.qza as AlphaDiversityDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/observed_features_vector_export
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/shannon_vector.qza as AlphaDiversityDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/shannon_vector_export
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/evenness_vector.qza as AlphaDiversityDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/evenness_vector_export
+Computing alpha diversity group significance for the report...
+Testing beta diversity group significance...
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/beta-group-significance-site-bray_curtis.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/beta-group-significance-site-unweighted_unifrac.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/beta-group-significance-replicate-bray_curtis.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/beta-group-significance-replicate-unweighted_unifrac.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/beta-group-significance-host-plant-bray_curtis.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/beta-group-significance-host-plant-unweighted_unifrac.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/beta-group-significance-collection-date-bray_curtis.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/beta-group-significance-collection-date-unweighted_unifrac.qzv
+Exporting PCoA ordinations and distance matrices...
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/bray_curtis_pcoa_results.qza as OrdinationDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/bray_curtis_pcoa_export
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/bray_curtis_distance_matrix.qza as DistanceMatrixDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/bray_curtis_distance_export
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/unweighted_unifrac_pcoa_results.qza as OrdinationDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/unweighted_unifrac_pcoa_export
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/unweighted_unifrac_distance_matrix.qza as DistanceMatrixDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/core-metrics-results/unweighted_unifrac_distance_export
+Computing beta diversity group significance for the report...
+Collapsing feature table to genus level...
+	Collapsing to taxonomic level 6.
+Saved FeatureTable[Frequency] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/table-genus.qza
+Saved FeatureTable[RelativeFrequency] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/table-genus-relative.qza
+Training sample classifiers for eligible metadata columns...
+	Skipping classifier for "site": at least one class has fewer than 2 samples.
+Saved SampleEstimator[Classifier] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-classifier-replicate/sample_estimator.qza
+Saved FeatureData[Importance] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-classifier-replicate/feature_importance.qza
+Saved SampleData[ClassifierPredictions] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-classifier-replicate/predictions.qza
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-classifier-replicate/model_summary.qzv
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-classifier-replicate/accuracy_results.qzv
+Saved SampleData[Probabilities] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-classifier-replicate/probabilities.qza
+Saved Visualization to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-classifier-replicate/heatmap.qzv
+Saved SampleData[TrueTargets] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-classifier-replicate/training_targets.qza
+Saved SampleData[TrueTargets] to: /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-classifier-replicate/test_targets.qza
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-classifier-replicate/predictions.qza as PredictionsDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-classifier-replicate/predictions_export
+Exported /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-classifier-replicate/test_targets.qza as TrueTargetsDirectoryFormat to directory /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/sample-classifier-replicate/test_targets_export
+	Skipping classifier for "host-plant": at least one class has fewer than 2 samples.
+	Skipping classifier for "collection-date": at least one class has fewer than 2 samples.
+Computing sample classifier accuracy for the report...
+Writing run provenance metadata...
+Building PDF report...
+Report written to /home/bioinfo/prog/QIIME2_ITS/validation/output/negative_controls/report.pdf
+DONE!
