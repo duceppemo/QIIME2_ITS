@@ -22,6 +22,9 @@ covering:
   deliberately near-empty sample among otherwise-real ones
 - resuming that run: the same command again runs no step, a changed `--max-rarefaction-depth` only
   the rarefaction plot and the report's rarefaction curve
+- negative controls: the same samples plus one without a read and one whose 20 read pairs are
+  random sequence (none merges, which ended ITSxpress and the run through 0.5.0), written by the
+  script; both must come out as samples with 0 reads
 
 See `data/SOURCES.md` for where the bundled data comes from and its licensing.
 

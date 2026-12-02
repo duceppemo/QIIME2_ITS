@@ -27,10 +27,25 @@ to 0.4.1 extracted one sample at a time whatever `-p` was.
 The report's [Reads after each step](Advanced-Stats-and-Report#reads-after-each-step) page shows
 at which step each sample lost them.
 
-**"The following sample(s) have an empty (zero-read) fastq file."**
-A sample with zero reads is rejected upfront with a clear message rather than failing several
-steps into ITSxpress with a cryptic external-tool error. Remove it from the input folder and the
-metadata file.
+**A negative control (or any sample with no reads, or none with an ITS region) stops the run.**
+No longer: such a sample is kept and goes through the run with 0 reads. Up to 0.5.0, a
+sample whose fastq files hold no read was refused before the run started ("The following
+sample(s) have an empty (zero-read) fastq file"), and a paired-end sample of which no read pair
+merges — a blank's handful of primer dimers — ended the ITS extraction, and the run, with
+`hmmsearch`'s `Sequence file .../rep.fa is empty or misformatted`. On those versions, take the
+sample out of the input folder and the metadata file. See
+[Samples without reads](Advanced-Stats-and-Report#samples-without-reads-negative-controls).
+
+**"No sample has a read left after ITS extraction: nothing to import."**
+ITSxpress found the region in no read of any sample: the wrong `--taxa`, `--extract-its1` for
+ITS2 amplicons (or the reverse), single-end reads too short to reach both ends of the region, or
+reads that need [`-rc`](Pipeline-Usage). `<output>/logs/extract_its.log` has what ITSxpress said
+for each sample.
+
+**"These fastq files are zero bytes long, which QIIME2 does not import as a gzip file."**
+A file made with `touch` to stand for a sample without reads. QIIME2 wants a gzip file, even of
+nothing: `gzip -c /dev/null > the_file.fastq.gz`. (Only asked of runs with no ITS extraction,
+read-length filtering or `-rc`: those steps write files of their own.)
 
 **UNITE download fails / the old `-u <url>` example doesn't work anymore.**
 UNITE's site now gates release files behind DOI/PlutoF landing pages with no stable direct-download

@@ -32,6 +32,28 @@ class TestIsEmptyFastq:
         write_fastq(fq, [('@r1', 'ACGT', 'IIII')], gz=True)
         assert fastq_utils.is_empty_fastq(fq) is False
 
+    def test_true_for_blank_lines_only(self, tmp_path):
+        fq = tmp_path / 'blank.fastq.gz'
+        with gzip.open(fq, 'wt') as f:
+            f.write('\n\n')
+        assert fastq_utils.is_empty_fastq(fq) is True
+
+    def test_true_for_a_zero_byte_file_named_gz(self, tmp_path):
+        """Not a gzip file, to QIIME2; here, a file without reads all the same."""
+        fq = tmp_path / 'empty.fastq.gz'
+        fq.write_bytes(b'')
+        assert fastq_utils.is_empty_fastq(fq) is True
+
+
+def test_samples_without_reads_are_those_whose_r1_has_none(tmp_path, write_fastq):
+    samples = {}
+    for sample, records in (('soil', [('@r', 'ACGT', 'IIII')]), ('blank2', []), ('blank1', [])):
+        samples[sample] = [write_fastq(tmp_path / f'{sample}_bc_L001_R{mate}_001.fastq.gz', records, gz=True)
+                           for mate in (1, 2)]
+    assert fastq_utils.samples_without_reads(samples) == ['blank1', 'blank2']
+    assert fastq_utils.samples_without_reads({}) == []
+
+
 
 class TestListFastq:
     def test_finds_all_accepted_extensions(self, tmp_path):

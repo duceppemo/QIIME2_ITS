@@ -407,19 +407,65 @@ class TestPipelineChecks:
 
         assert 'Warning' not in capsys.readouterr().out
 
-    def test_empty_sample_rejected_with_clear_message(self, mocker, tmp_path, monkeypatch):
-        """Regression test: a zero-read sample previously wasn't caught until
-        several steps into the pipeline, where ITSxpress's HMM search fails
-        with a cryptic external-tool stack trace instead of a clear message
-        identifying which sample is the problem."""
+    @staticmethod
+    def _without_reads(path):
+        with gzip.open(path, 'wt'):
+            pass
+        return path
+
+    def test_a_sample_without_reads_is_kept_with_a_warning(self, mocker, tmp_path, monkeypatch, capsys):
+        """A negative control. Through 0.5.0 it was refused here, to be
+        taken out of the input folder and the metadata file by hand --
+        and before that, ended the run at ITSxpress."""
         monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
         pipeline = _make_pipeline(mocker, tmp_path)
-        empty_fq = tmp_path / 'siteC-rep3_S7_L001_R1_001.fastq.gz'
-        with gzip.open(empty_fq, 'wt'):
-            pass
-        pipeline.fastq_list.append(empty_fq)
+        pipeline.fastq_list.append(self._without_reads(tmp_path / 'siteC-rep3_S7_L001_R1_001.fastq.gz'))
 
-        with pytest.raises(ValueError, match='siteC-rep3'):
+        pipeline.checks()
+
+        assert ('Warning: 1 sample is without a single read: siteC-rep3. Kept in the run, with 0 reads.'
+                in capsys.readouterr().out)
+
+    def test_no_warning_when_every_sample_has_reads(self, mocker, tmp_path, monkeypatch, capsys):
+        monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
+        _make_pipeline(mocker, tmp_path).checks()
+        assert 'without a single read' not in capsys.readouterr().out
+
+    def test_reads_in_one_file_of_a_pair_only_are_refused(self, mocker, tmp_path, monkeypatch):
+        """Not a sample without reads: a pair of files that isn't one."""
+        monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
+        pipeline = _make_pipeline(mocker, tmp_path, se=False, pe=True)
+        pipeline.fastq_list.append(self._without_reads(tmp_path / 'sample_bc_L001_R2_001.fastq.gz'))
+
+        with pytest.raises(ValueError, match=r'reads in one of their two fastq files and none in the other: sample\.'):
+            pipeline.checks()
+
+    def test_a_run_in_which_no_sample_has_a_read_is_refused(self, mocker, tmp_path, monkeypatch):
+        monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
+        pipeline = _make_pipeline(mocker, tmp_path)
+        pipeline.fastq_list = [self._without_reads(pipeline.fastq_list[0])]
+
+        with pytest.raises(ValueError, match='None of the fastq files in .* holds a read'):
+            pipeline.checks()
+
+    def test_a_zero_byte_file_is_refused_when_qiime2_is_what_reads_it(self, mocker, tmp_path, monkeypatch):
+        """QIIME2 imports a gzip file without reads, not a file of zero
+        bytes named .gz ("File is uncompressed") -- found out at the import
+        unless said here. ITSxpress, BBDuk and -rc write files of their own."""
+        monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
+        mocker.patch('qiime2_its.cli.pipeline.env_checks.check_executable')
+        zero_bytes = tmp_path / 'siteC-rep3_S7_L001_R1_001.fastq.gz'
+        zero_bytes.write_bytes(b'')
+
+        pipeline = _make_pipeline(mocker, tmp_path)
+        pipeline.fastq_list.append(zero_bytes)
+        with pytest.raises(ValueError, match=r'zero bytes long.*siteC-rep3_S7_L001_R1_001\.fastq\.gz.*'
+                                             r'gzip -c /dev/null > FILE'):
+            pipeline.checks()
+
+        for processed_first in ({'extract_its2': True}, {'min_len': 100}, {'reverse_complement': True}):
+            pipeline = _make_pipeline(mocker, tmp_path, **processed_first)
+            pipeline.fastq_list.append(zero_bytes)
             pipeline.checks()
 
     def test_unpaired_sample_rejected_with_clear_message(self, mocker, tmp_path, monkeypatch):
@@ -927,6 +973,40 @@ class TestResume:
         remove_empties.assert_called_once()
         assert run.wrapper.import_fastq_se.call_args.args == (out / 'its_reads', out / 'demux-seqs.qza')
         assert not (out / 'raw-demux-seqs.qza').exists() and not (out / 'its-demux-seqs.qza').exists()
+
+    @staticmethod
+    def _trimming_to(write_fastq, reads_left):
+        """ITSxpress, leaving each sample `reads_left(sample)` reads."""
+        def trim_parallel(samples, folder, *args, **kwargs):
+            folder.mkdir(parents=True, exist_ok=True)
+            for sample, reads in samples.items():
+                write_fastq(folder / reads[0].name, [('@r', 'ACGT', 'IIII')] * reads_left(sample), gz=True)
+        return trim_parallel
+
+    def test_a_sample_left_without_reads_by_its_extraction_is_named_and_kept(self, run, its, write_fastq, capsys):
+        """A negative control: imported with the others, 0 reads from here on."""
+        its[0].side_effect = self._trimming_to(write_fastq, lambda sample: 0 if sample == 's4' else 2)
+        out = run.tmp_path / 'out'
+
+        assert {'extract_its', 'import', 'dada2'} <= run('--extract-its2')
+
+        assert '\tNo reads left after ITS extraction (kept in the run, with 0 reads): s4\n' in capsys.readouterr().out
+        assert run.wrapper.import_fastq_se.call_args.args == (out / 'its_reads', out / 'demux-seqs.qza')
+        assert (out / 'its_reads' / 's4_bc_L001_R1_001.fastq.gz').exists()
+
+    def test_no_sample_left_with_reads_stops_before_the_import(self, run, its, write_fastq):
+        """The wrong --taxa, the wrong region. DADA2 says, later, that
+        "trunc_len (0) may be longer than read lengths"."""
+        its[0].side_effect = self._trimming_to(write_fastq, lambda sample: 0)
+
+        with pytest.raises(resume.StepFailed) as failure:
+            run('--extract-its2')
+
+        assert failure.value.step == 'import'
+        assert str(failure.value.__cause__) == (
+            'No sample has a read left after ITS extraction: nothing to import. '
+            'Check --taxa and the region against the primers used.')
+        run.wrapper.import_fastq_se.assert_not_called()
 
     def test_another_itsxpress_redoes_the_extraction(self, run, its, itsxpress_version):
         run('--extract-its2')

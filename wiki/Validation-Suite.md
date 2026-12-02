@@ -19,6 +19,9 @@ Scenarios covered by the default run:
   near-empty sample
 - [resuming](Pipeline-Usage#resuming-a-run) that run: the same command again runs no step, a changed
   `--max-rarefaction-depth` only the rarefaction plot and the report's rarefaction curve
+- [negative controls](Advanced-Stats-and-Report#samples-without-reads-negative-controls): the same
+  samples plus one without a read and one whose 20 read pairs are random sequence, both of which
+  must come out as samples with 0 reads
 
 ## Running it
 

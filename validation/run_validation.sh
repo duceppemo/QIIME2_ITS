@@ -271,6 +271,49 @@ run_case multi_sample_resume_changed "$OUT/multi_sample_advanced_stats" \
     --sampling-depth 10 --max-rarefaction-depth 14
 check "multi_sample_resume_changed: only the rarefaction plot and curve are redone" \
     steps_run_are "$OUT/multi_sample_advanced_stats" "rarefaction rarefaction_table"
+
+# Negative controls: the six samples above plus two that end without a read,
+# as a blank's do. One has none to begin with; the other has 20 read pairs
+# of random sequence, of which none merges -- what ITSxpress dies of
+# (hmmsearch refuses the empty file it is handed), and the whole run with
+# it through 0.5.0. Both must come out the other end as samples with 0
+# reads. Written here rather than bundled: there is no data in them.
+NEG_IN="$OUT/negative_controls_input"
+mkdir -p "$NEG_IN"
+cp "$DATA"/multi_sample/*.fastq.gz "$NEG_IN/"
+python - "$NEG_IN" <<'PY'
+import gzip, random, sys
+rng = random.Random(42)
+for mate in (1, 2):
+    with gzip.open(f'{sys.argv[1]}/blank-empty_S7_L001_R{mate}_001.fastq.gz', 'wt'):
+        pass
+    with gzip.open(f'{sys.argv[1]}/blank-noits_S8_L001_R{mate}_001.fastq.gz', 'wt') as fastq:
+        for read in range(20):
+            sequence = ''.join(rng.choice('ACGT') for _ in range(250))
+            fastq.write(f'@M0:1:000000000-BLANK:1:1101:{1000 + read}:{2000 + read} {mate}:N:0:8\n'
+                        f'{sequence}\n+\n{"I" * 250}\n')
+PY
+METADATA="$OUT/negative_controls_metadata.tsv"
+{
+    cat "$DATA/metadata_multi.tsv"
+    printf 'blank-empty\tblank\t1\tnone\t7.0\t0.0\t0\t2026-06-05\n'
+    printf 'blank-noits\tblank\t2\tnone\t7.0\t0.0\t0\t2026-06-05\n'
+} > "$METADATA"
+has_no_reads_in () {
+    # <table.tsv> <sample>: the sample has a row, and its last count is 0.
+    awk -F'\t' -v sample="$2" '$1 == sample { found = 1; none = ($NF == 0) } END { exit !(found && none) }' "$1"
+}
+run_case negative_controls "$OUT/negative_controls" \
+    -i "$NEG_IN" -pe --extract-its2 --taxa Fungi \
+    --sampling-depth 10 --max-rarefaction-depth 15
+for blank in blank-empty blank-noits; do
+    check "negative_controls: $blank is kept, with 0 reads after ITS extraction" \
+        has_no_reads_in "$OUT/negative_controls/report_tables/read_counts.tsv" "$blank"
+    check "negative_controls: $blank is a row of the DADA2 stats, with 0 reads" \
+        has_no_reads_in "$OUT/negative_controls/dada2_stats/stats.tsv" "$blank"
+done
+check "negative_controls: the real samples still have their reads" \
+    test "$(awk -F'\t' 'NR > 1 && $NF > 0' "$OUT/negative_controls/report_tables/read_counts.tsv" | wc -l)" -eq 6
 METADATA="$saved_metadata"
 
 run_unite_scenario () {

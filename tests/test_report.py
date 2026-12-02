@@ -696,6 +696,36 @@ class TestReadCountsTable:
         assert titles.index('Reads after each step') + 1 == titles.index('DADA2 read retention')
 
 
+class TestSummaryOfSamples:
+    """Negative controls are kept in a run: its summary says which samples
+    have no read in the feature table."""
+
+    def test_every_sample_with_reads_is_just_a_count(self):
+        assert report._sample_count_lines({'a': 120.0, 'b': 80.0}, ['a', 'b']) == ['Samples: 2']
+        # (No sample frequencies: an output folder without the export.)
+        assert report._sample_count_lines({}, ['a', 'b', 'c']) == ['Samples: 3']
+
+    def test_samples_without_reads_are_counted_apart_and_named(self):
+        frequencies = {'soil1': 120.0, 'blank-pcr': 0.0, 'soil2': 80.0, 'blank-extraction': 0.0}
+        assert report._sample_count_lines(frequencies, ['soil1', 'soil2']) == [
+            'Samples: 4 (2 with reads in the feature table)',
+            'Without reads in the feature table: blank-extraction, blank-pcr']
+
+    def test_a_long_list_of_them_is_cut_short(self):
+        frequencies = {f'blank{n:02d}': 0.0 for n in range(15)} | {'soil': 9.0}
+        lines = report._sample_count_lines(frequencies, ['soil'], shown=3)
+        assert lines[1] == 'Without reads in the feature table: blank00, blank01, blank02 and 12 more'
+
+    def test_the_median_is_that_of_the_samples_with_reads(self):
+        """0, 0, 0, 10, 20, 30: a median of 5 describes neither the blanks
+        nor the samples."""
+        import pandas as pd
+        assert report._median_reads_line(pd.Series([0, 0, 0, 10, 20, 30])) == (
+            'Median non-chimeric reads/sample: 20 (of the samples with reads)')
+        assert report._median_reads_line(pd.Series([10, 20, 30])) == 'Median non-chimeric reads/sample: 20'
+        assert report._median_reads_line(pd.Series([0, 0])) == 'Median non-chimeric reads/sample: 0'
+
+
 class TestRunMetadataRows:
     def test_run_info_rows_includes_key_qa_fields(self):
         rows = dict(report._run_info_rows(_SAMPLE_RUN_METADATA))
