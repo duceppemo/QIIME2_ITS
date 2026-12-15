@@ -69,6 +69,20 @@ permutations. The report draws them with `--seed` and repeats itself; QIIME2 dra
 and gives a slightly different value every time it runs. See
 [where the report's numbers come from](Advanced-Stats-and-Report#where-the-reports-numbers-come-from).
 
+**"Skipping bray_curtis group significance for ..." with `No such file or directory: '.../5/26/2024-boxplots.png'`.**
+QIIME2's `beta-group-significance` names a file after each value of the column, and fails on a value
+with a `/` in it, such as the date `5/26/2024`. Versions up to 0.5.1 skip these
+`beta-group-significance-*.qzv` files; the report is complete, as it computes its own PERMANOVA.
+Later versions give QIIME2 a copy of the column with `-` in place of `/` (`5-26-2024`): run the same
+command again to get the missing files. Your metadata file is not changed.
+
+**The run stops at the rarefaction plot with `No such file or directory: '.../observed_features-site/plot.jsonp'`.**
+QIIME2's `alpha-rarefaction` names a file after each categorical metadata column, and fails on a
+name with a `/` in it, such as `site/plot`. Up to 0.5.1 this ends the run; rename the column (e.g.
+`site-plot`) and run the same command again. Later versions give QIIME2 a copy of the metadata file
+in which the column is named `site-plot`, in `alpha-rarefaction.qzv` only; everything else keeps the
+name you gave it.
+
 **"You must activate your QIIME2 conda environment to run this script."**
 `qiime2-its` and every classifier-training script (`qiime2-its-train-unite`/`-ncbi`/`-fasta` -- all
 of them actually call into QIIME2) check `$CONDA_DEFAULT_ENV` for something containing `qiime2`

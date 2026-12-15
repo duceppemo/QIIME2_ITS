@@ -14,6 +14,10 @@ from collections import Counter, defaultdict
 # "#"-prefixed line is a comment (or a "#q2:" directive).
 _HASH_ID_HEADERS = {'#SampleID', '#Sample ID', '#OTUID', '#OTU ID'}
 
+# The headers QIIME2 takes for an ID column in any case: no other column
+# may be named so.
+_ID_HEADERS_ANY_CASE = {'id', 'sampleid', 'sample id', 'sample-id', 'featureid', 'feature id', 'feature-id'}
+
 # Terms a "#q2:missing" directive row declares as missing values for a
 # column, per QIIME2's missing-value schemes ("blank", the default, and
 # "no-missing" add nothing beyond the empty cell).
@@ -135,6 +139,89 @@ def parse_metadata_columns(path):
     float, matching QIIME2's own type-inference rule.
     """
     return _column_types(*read_metadata_rows(path))
+
+
+def has_slash_in_categorical_values(path):
+    """True if any value of any categorical column contains a '/'."""
+    header, types_row, data_rows = read_metadata_rows(path)
+    types = _column_types(header, types_row, data_rows)
+    return any('/' in value for row in data_rows
+               for column, value in zip(header[1:], row[1:]) if types[column] == 'categorical')
+
+
+def _slash_replacement(texts, changed):
+    """What to write instead of '/' in `changed` (some of `texts`) for no
+    two of `texts` to become the same: "-", or "--" if one of them already
+    is "A-1" next to an "A/1", and so on. Nor may a text become an ID
+    column header ("sample/id")."""
+    texts = list(texts)
+    replacement = '-'
+    while True:
+        new = [text.replace('/', replacement) if text in changed else text for text in texts]
+        if len(set(new)) == len(set(texts)) and not any(text.lower() in _ID_HEADERS_ANY_CASE for text in new):
+            return replacement
+        replacement += '-'
+
+
+def write_without_slashes_in_column_names(path, output_path):
+    """Write to `output_path` a copy of the metadata file `path` with every
+    '/' in the name of a categorical column replaced; returns
+    {old name: new name}. Writes nothing and returns None if no such name
+    has a '/'.
+
+    `qiime diversity alpha-rarefaction` names one file after each
+    categorical column without escaping '/': a column like "site/plot" is
+    taken for a path into a folder that doesn't exist, and the plot (with
+    it, the run) fails. Numeric columns are not plotted there, and none of
+    the pipeline's other QIIME2 actions mind a '/' in a column name.
+    """
+    header, types_row, data_rows = read_metadata_rows(path)
+    columns = header[1:]
+    types = _column_types(header, types_row, data_rows)
+    changed = {column for column in columns if '/' in column and types[column] == 'categorical'}
+    if not changed:
+        return None
+    replacement = _slash_replacement(columns, changed)
+    renamed = {column: column.replace('/', replacement) for column in columns if column in changed}
+    with open(output_path, 'w', newline='', encoding='utf-8') as fh:
+        writer = csv.writer(fh, dialect='excel-tab')
+        writer.writerow([header[0], *(renamed.get(column, column) for column in columns)])
+        if types_row is not None:
+            writer.writerow(['#q2:types', *types_row])
+        # A #q2:missing row's terms are already '' here, QIIME2's default
+        # "missing", so the row itself is not needed.
+        writer.writerows(data_rows)
+    return renamed
+
+
+def write_column_without_slashes(path, column, output_path):
+    """Write to `output_path` a metadata file holding only `column` of
+    `path`, with every '/' in its values replaced; returns the replacement.
+    Writes nothing and returns None if no value has a '/'.
+
+    `qiime diversity beta-group-significance` names one boxplot file after
+    each value of the column without escaping '/': a date like "5/26/2024"
+    is taken for a path into folders that don't exist, and the test fails.
+
+    The replacement is "-", or as many of them as it takes ("--", ...) for
+    no two distinct values to become the same one: "A/1" and "A-1" are two
+    groups, and merging them would change the test.
+    """
+    header, _types_row, data_rows = read_metadata_rows(path)
+    index = header.index(column)
+    values = {row[0]: row[index] if index < len(row) else '' for row in data_rows}
+    distinct = set(values.values())
+    if not any('/' in value for value in distinct):
+        return None
+    replacement = _slash_replacement(distinct, distinct)
+    with open(output_path, 'w', newline='', encoding='utf-8') as fh:
+        writer = csv.writer(fh, dialect='excel-tab')
+        writer.writerow(['sample-id', column])
+        # Declared, not left to be inferred: "/5" and "/6" are text, "-5"
+        # and "-6" would be numbers, which the test refuses.
+        writer.writerow(['#q2:types', 'categorical'])
+        writer.writerows([sample_id, value.replace('/', replacement)] for sample_id, value in values.items())
+    return replacement
 
 
 def _table(header, data_rows):

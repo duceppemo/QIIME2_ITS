@@ -620,6 +620,32 @@ class TestAdvancedStatsAreBestEffort:
         wrapper.taxa_collapse.assert_called_once()  # carried on past the failure
 
 
+    def test_beta_group_significance_is_given_values_without_slashes(self, mocker, tmp_path, monkeypatch):
+        """QIIME2 fails on a date like "5/26/2024" (see metadata_utils.
+        write_column_without_slashes()); other columns get the user's file."""
+        monkeypatch.setenv('CONDA_DEFAULT_ENV', 'rachis-qiime2-2026.7')
+        pipeline = _make_pipeline(mocker, tmp_path)
+        out = pipeline.settings.output_folder
+        (out / 'core-metrics-results').mkdir(parents=True)
+        (out / 'core-metrics-results' / 'bray_curtis_distance_matrix.qza').write_bytes(b'')
+        metadata = Path(pipeline.settings.metadata_file)
+        metadata.write_text('sample-id\tsite\tdate\ns1\tA\t5/26/2024\ns2\tA\t5/26/2024\n'
+                            's3\tB\t6/2/2024\ns4\tB\t6/2/2024\n')
+        pipeline.sample_dict = {f's{i}': [] for i in range(1, 5)}
+        pipeline.steps = resume.StepRunner(out, 'test', environment='env')
+        for upstream in ('core_diversity', 'metadata', 'export_frequencies', 'dada2', 'taxonomy', 'taxonomy_biom'):
+            pipeline.steps.add_input(upstream, 'token')
+        wrapper = mocker.patch('qiime2_its.cli.pipeline.qiime_wrapper')
+        given = {}
+        wrapper.beta_group_significance.side_effect = (
+            lambda _distances, metadata_file, column, _output: given.update({column: Path(metadata_file).read_text()}))
+
+        pipeline._run_advanced_stats('table.qza', 'taxonomy.qza')
+
+        assert given['site'] == metadata.read_text()
+        assert '5-26-2024' in given['date'] and '/' not in given['date']
+
+
 class TestAdvancedStatsFeedTheReportTables:
     """`qiime tools export` is faked to write, where the pipeline asks it
     to, the file each kind of artifact exports to; the tables are then
@@ -895,6 +921,21 @@ class TestResume:
     def test_sampling_depth_redoes_only_the_diversity_steps(self, run):
         run()
         assert run('--sampling-depth', '50') == {'core_diversity'} | self.FROM_DIVERSITY
+
+    def test_rarefaction_is_given_column_names_without_slashes(self, run, capsys):
+        """QIIME2 fails on a categorical column named "site/plot" (see
+        metadata_utils.write_without_slashes_in_column_names())."""
+        (run.tmp_path / 'meta.tsv').write_text('sample-id\tsite/plot\ns1\tA\ns2\tA\ns3\tB\ns4\tB\n')
+        given = []
+        run.wrapper.rarefaction.side_effect = lambda metadata_file, *_args, **_kwargs: given.append(
+            Path(metadata_file).read_text())
+
+        run()
+
+        assert given == ['sample-id\tsite-plot\ns1\tA\ns2\tA\ns3\tB\ns4\tB\n']
+        assert 'In alpha-rarefaction.qzv, "site/plot" is "site-plot"' in capsys.readouterr().out
+        # Every other action is given the user's own file.
+        assert run.wrapper.core_diversity.call_args.args[1] == str(run.tmp_path / 'meta.tsv')
 
     def test_rarefaction_depth_redoes_only_the_rarefaction_plot_and_curve(self, run):
         run()

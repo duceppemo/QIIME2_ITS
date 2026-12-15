@@ -14,6 +14,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -271,10 +272,19 @@ class Pipeline:
                    needs=['phylogeny', 'dada2', 'metadata'], outputs=['core-metrics-results'],
                    params={'sampling_depth': cfg.sampling_depth, 'seed': cfg.seed})
 
-        steps.step('rarefaction', 'Creating rarefaction plot',
-                   lambda: qiime_wrapper.rarefaction(cfg.metadata_file, rooted_qza, table_qza,
-                                                     out / 'alpha-rarefaction.qzv',
-                                                     max_depth=cfg.max_rarefaction_depth),
+        def rarefaction():
+            with tempfile.TemporaryDirectory(prefix='qiime2-its-') as temp_folder:
+                # QIIME2 fails on a column name with a "/" in it.
+                metadata_file = Path(temp_folder) / 'metadata.tsv'
+                renamed = metadata_utils.write_without_slashes_in_column_names(cfg.metadata_file, metadata_file)
+                if renamed is None:
+                    metadata_file = cfg.metadata_file
+                else:
+                    names = ', '.join(f'"{old}" is "{new}"' for old, new in renamed.items())
+                    print(f'\tIn alpha-rarefaction.qzv, {names}: QIIME2 cannot plot a column with a "/" in its name.')
+                qiime_wrapper.rarefaction(metadata_file, rooted_qza, table_qza, out / 'alpha-rarefaction.qzv',
+                                          max_depth=cfg.max_rarefaction_depth)
+        steps.step('rarefaction', 'Creating rarefaction plot', rarefaction,
                    needs=['phylogeny', 'dada2', 'metadata'], outputs=['alpha-rarefaction.qzv'],
                    params={'max_depth': cfg.max_rarefaction_depth})
 
@@ -479,27 +489,46 @@ class Pipeline:
                             f'{tables}/{report_tables.ALPHA_GROUP_SIGNIFICANCE}'],
                    enabled=enabled)
 
+        def beta_test_column(column, metadata_file):
+            safe_column = _safe_filename_component(column)
+            for metric in metrics:
+                distance_qza = core_metrics_dir / f'{metric}_distance_matrix.qza'
+                if distance_qza.exists():
+                    # Same best-effort contract as the sample classifiers
+                    # below: eligibility is computed here from the metadata
+                    # file, QIIME2 decides for itself (e.g. after dropping
+                    # samples below the sampling depth) -- one column it
+                    # refuses must not abort a run this far in.
+                    try:
+                        qiime_wrapper.beta_group_significance(
+                            distance_qza, metadata_file, column,  # raw name -- must match the metadata file
+                            out / f'beta-group-significance-{safe_column}-{metric}.qzv')
+                    except subprocess.CalledProcessError:
+                        print(f'\tSkipping {metric} group significance for "{column}": the test failed '
+                              f'(see the QIIME2 error above).')
+
         def beta_group_significance():
-            for column in eligible_columns():
-                safe_column = _safe_filename_component(column)
-                for metric in metrics:
-                    distance_qza = core_metrics_dir / f'{metric}_distance_matrix.qza'
-                    if distance_qza.exists():
-                        # Same best-effort contract as the sample classifiers
-                        # below: eligibility is computed here from the metadata
-                        # file, QIIME2 decides for itself (e.g. after dropping
-                        # samples below the sampling depth) -- one column it
-                        # refuses must not abort a run this far in.
-                        try:
-                            qiime_wrapper.beta_group_significance(
-                                distance_qza, cfg.metadata_file, column,  # raw name -- must match the metadata file
-                                out / f'beta-group-significance-{safe_column}-{metric}.qzv')
-                        except subprocess.CalledProcessError:
-                            print(f'\tSkipping {metric} group significance for "{column}": the test failed '
-                                  f'(see the QIIME2 error above).')
+            with tempfile.TemporaryDirectory(prefix='qiime2-its-') as temp_folder:
+                for column in eligible_columns():
+                    # QIIME2 fails on a value with a "/" in it (a date, say).
+                    metadata_file = Path(temp_folder) / 'metadata.tsv'
+                    replacement = metadata_utils.write_column_without_slashes(cfg.metadata_file, column,
+                                                                              metadata_file)
+                    if replacement is None:
+                        metadata_file = cfg.metadata_file
+                    else:
+                        print(f'\t"/" is shown as "{replacement}" in the values of "{column}" in '
+                              f'beta-group-significance-*.qzv: QIIME2 cannot plot groups with a "/" in their name.')
+                    beta_test_column(column, metadata_file)
+
         steps.step('beta_group_significance', 'Testing beta diversity group significance',
                    beta_group_significance, needs=['core_diversity', 'metadata', 'export_frequencies'],
-                   outputs=['beta-group-significance-*.qzv'], enabled=enabled)
+                   outputs=['beta-group-significance-*.qzv'],
+                   # Up to 0.5.1 the step completed without the tests of these
+                   # columns: run it again when resuming such a run (only).
+                   params=({'slash_in_values': 'replaced'}
+                           if metadata_utils.has_slash_in_categorical_values(cfg.metadata_file) else None),
+                   enabled=enabled)
 
         def export_ordinations():
             for metric in metrics:
