@@ -374,3 +374,89 @@ class TestHasAlphaGroupSignificanceColumn:
 
         assert metadata_utils.has_alpha_group_significance_column(
             path, ['sampleA', 'sampleC']) is False
+
+
+class TestSlashesInValues:
+    """`qiime diversity beta-group-significance` fails on a value with a
+    "/" in it: it names a file after each value without escaping them."""
+
+    @staticmethod
+    def _rewrite(tmp_path, text, column):
+        path, output = tmp_path / 'metadata.tsv', tmp_path / 'rewritten.tsv'
+        path.write_text(text)
+        return metadata_utils.write_column_without_slashes(path, column, output), output
+
+    def test_dates(self, tmp_path):
+        replacement, output = self._rewrite(
+            tmp_path, 'sample-id\tsite\tdate\ns1\tA/B\t5/26/2024\ns2\tA\t6/2/2024\ns3\tA\t\ns4\tA\n', 'date')
+        assert replacement == '-'
+        assert metadata_utils.read_metadata_table(output) == {
+            's1': {'date': '5-26-2024'}, 's2': {'date': '6-2-2024'}, 's3': {'date': ''}, 's4': {'date': ''}}
+
+    def test_nothing_written_without_a_slash(self, tmp_path):
+        replacement, output = self._rewrite(tmp_path, 'sample-id\tsite\tdate\ns1\tA\t5/26/2024\n', 'site')
+        assert replacement is None
+        assert not output.exists()
+
+    def test_distinct_groups_are_never_merged(self, tmp_path):
+        replacement, output = self._rewrite(
+            tmp_path, 'sample-id\tplot\ns1\tA/1\ns2\tA-1\ns3\tA--1\n', 'plot')
+        assert replacement == '---'
+        assert metadata_utils.class_sizes(output, 'plot', ['s1', 's2', 's3']) == {'A---1': 1, 'A-1': 1, 'A--1': 1}
+
+    def test_stays_categorical(self, tmp_path):
+        """"/5" is text, "-5" a number."""
+        _replacement, output = self._rewrite(tmp_path, 'sample-id\tdose\ns1\t/5\ns2\t/6\n', 'dose')
+        assert metadata_utils.parse_metadata_columns(output) == {'dose': 'categorical'}
+
+    def test_has_slash_in_categorical_values(self, tmp_path):
+        path = tmp_path / 'metadata.tsv'
+        path.write_text('sample-id\ta/b\tph\ns/1\tA\t5\n')  # neither names nor ids count
+        assert metadata_utils.has_slash_in_categorical_values(path) is False
+        path.write_text('sample-id\tdate\ns1\t5/26/2024\n')
+        assert metadata_utils.has_slash_in_categorical_values(path) is True
+
+
+class TestSlashesInColumnNames:
+    """`qiime diversity alpha-rarefaction` fails on a categorical column
+    named with a "/": it names a file after each one without escaping
+    them."""
+
+    @staticmethod
+    def _rewrite(tmp_path, text):
+        path, output = tmp_path / 'metadata.tsv', tmp_path / 'rewritten.tsv'
+        path.write_text(text)
+        return metadata_utils.write_without_slashes_in_column_names(path, output), output
+
+    def test_categorical_columns_are_renamed(self, tmp_path):
+        renamed, output = self._rewrite(
+            tmp_path, '# a comment\nsample-id\tsite/plot\tdose (mg/L)\tsite\n'
+                      's1\tA/1\t1\tx\ns2\tA\t2\ty\n')
+        assert renamed == {'site/plot': 'site-plot'}
+        assert metadata_utils.read_metadata_table(output) == {
+            's1': {'site-plot': 'A/1', 'dose (mg/L)': '1', 'site': 'x'},
+            's2': {'site-plot': 'A', 'dose (mg/L)': '2', 'site': 'y'}}
+        assert metadata_utils.parse_metadata_columns(output) == {
+            'site-plot': 'categorical', 'dose (mg/L)': 'numeric', 'site': 'categorical'}
+
+    def test_nothing_written_without_a_slash_in_a_categorical_name(self, tmp_path):
+        renamed, output = self._rewrite(tmp_path, 'sample-id\tdose (mg/L)\tsite\ns1\t1\tA/B\n')
+        assert renamed is None
+        assert not output.exists()
+
+    def test_never_takes_another_columns_name(self, tmp_path):
+        renamed, _output = self._rewrite(tmp_path, 'sample-id\tA/1\tA-1\tA--1\ns1\tx\ty\tz\n')
+        assert renamed == {'A/1': 'A---1'}
+
+    def test_never_becomes_an_id_header(self, tmp_path):
+        renamed, _output = self._rewrite(tmp_path, 'id\tSample/ID\ns1\tx\n')
+        assert renamed == {'Sample/ID': 'Sample--ID'}
+
+    def test_declared_types_and_missing_values_are_kept(self, tmp_path):
+        renamed, output = self._rewrite(
+            tmp_path, 'sample-id\ta/b\tc\n#q2:types\tcategorical\tcategorical\n'
+                      '#q2:missing\tINSDC:missing\t\ns1\t1\tnot applicable\ns2\tnot applicable\tx\n')
+        assert renamed == {'a/b': 'a-b'}
+        assert metadata_utils.parse_metadata_columns(output) == {'a-b': 'categorical', 'c': 'categorical'}
+        assert metadata_utils.read_metadata_table(output) == {
+            's1': {'a-b': '1', 'c': 'not applicable'}, 's2': {'a-b': '', 'c': 'x'}}
